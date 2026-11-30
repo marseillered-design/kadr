@@ -19,6 +19,8 @@ mod toast;
 mod ui;
 mod updater;
 mod upload;
+#[cfg(windows)]
+mod video_win;
 
 use std::time::Instant;
 
@@ -106,6 +108,27 @@ fn main() {
         let dest = args.get(3).cloned().unwrap_or_else(|| s.default_dest());
         match upload::upload(&s, &dest, &data, &name) {
             Ok(d) => println!("URL={}", d.url),
+            Err(e) => println!("ERROR={e}"),
+        }
+        return;
+    }
+    // build check: --record-test out.mp4 seconds [x y w h] [sys] [mic] records the screen and reports
+    #[cfg(windows)]
+    if args.len() >= 4 && args[1] == "--record-test" {
+        let n: Vec<i32> = args.iter().skip(3).filter_map(|a| a.parse().ok()).collect();
+        let secs = *n.first().unwrap_or(&2) as u64;
+        let area = if n.len() >= 5 { video_win::Area { x: n[1], y: n[2], w: n[3], h: n[4] } } else { video_win::Area { x: 0, y: 0, w: 1280, h: 720 } };
+        let fps = args.iter().find_map(|a| a.strip_prefix("fps=")).and_then(|v| v.parse().ok()).unwrap_or(30);
+        let started = Instant::now();
+        match video_win::Recorder::start(area, std::path::PathBuf::from(&args[2]), fps, args.iter().any(|a| a == "sys"), args.iter().any(|a| a == "mic")) {
+            Ok(r) => {
+                let (sys, mic) = (r.sys_on, r.mic_on);
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                let (frames, same) = r.counts();
+                let res = r.stop();
+                let size = std::fs::metadata(&res.path).map(|m| m.len()).unwrap_or(0);
+                println!("RECORDED={:.1}s FRAMES={frames} UNCHANGED={same} BYTES={size} SYS={sys} MIC={mic} ERROR={} TOTAL={}ms", res.duration.as_secs_f32(), res.error.unwrap_or_default(), started.elapsed().as_millis());
+            }
             Err(e) => println!("ERROR={e}"),
         }
         return;

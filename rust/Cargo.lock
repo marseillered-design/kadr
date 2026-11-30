@@ -1983,6 +1983,7 @@ dependencies = [
  "tiny-skia 0.12.0",
  "tray-icon",
  "ureq",
+ "windows",
  "windows-sys 0.59.0",
  "winit",
  "winresource",
