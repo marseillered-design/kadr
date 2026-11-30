@@ -193,6 +193,7 @@ jobs:
         shell: bash
         run: |
           # compiler errors also become an annotation: readable without a GitHub sign-in
+          set +e
           cargo build --release --locked 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
