@@ -222,6 +222,19 @@ pub fn icon(pm: &mut Pixmap, name: &str, cx: f32, cy: f32, ink: Color) {
             line(pm, cx - u * 0.8, cy - u * 0.8, cx + u * 0.8, cy + u * 0.8, ink, 1.8);
             line(pm, cx + u * 0.8, cy - u * 0.8, cx - u * 0.8, cy + u * 0.8, ink, 1.8);
         }
+        "undo" => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - u * 0.6, cy - u * 0.35);
+            pb.line_to(cx + u * 0.2, cy - u * 0.35);
+            pb.cubic_to(cx + u * 1.05, cy - u * 0.35, cx + u * 1.05, cy + u * 0.8, cx + u * 0.2, cy + u * 0.8);
+            pb.line_to(cx - u * 0.4, cy + u * 0.8);
+            stroke_path(pm, pb, ink, 1.8);
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - u * 0.1, cy - u * 0.85);
+            pb.line_to(cx - u * 0.65, cy - u * 0.35);
+            pb.line_to(cx - u * 0.1, cy + u * 0.15);
+            stroke_path(pm, pb, ink, 1.8);
+        }
         "folder" => {
             let mut pb = PathBuilder::new();
             pb.move_to(cx - u, cy + u * 0.8);

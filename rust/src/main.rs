@@ -7,8 +7,10 @@ mod capture;
 mod capture_win;
 mod gfx;
 mod i18n;
+mod instance;
 mod overlay;
 mod settings;
+mod shapes;
 mod toast;
 mod upload;
 
@@ -24,7 +26,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::WindowId;
 
 use i18n::{f, t};
-use overlay::{Outcome, Overlay};
+use overlay::{Outcome, Overlay, Pen};
 use settings::Settings;
 use toast::{Click, Toast};
 
@@ -33,6 +35,8 @@ enum UserEvent {
     Hotkey,
     TrayClick,
     Menu(MenuId),
+    /// A second launch asked the running copy for something ("capture").
+    Remote(String),
     Uploaded { toast: u64, dest: String, result: Result<(String, Option<String>), String> },
 }
 
@@ -67,9 +71,27 @@ fn main() {
         return;
     }
     let selftest = std::env::var("KADR_SELFTEST").ok();
+    // one copy at a time: a second launch makes the running one take a screenshot (unless it is a --tray start)
+    let tray_only = args.iter().any(|a| a == "--tray");
+    let wait = if args.iter().any(|a| a == "--updated") { std::time::Duration::from_secs(20) } else { std::time::Duration::ZERO };
+    let listener = if selftest.is_some() {
+        None
+    } else {
+        match instance::start(if tray_only { "tray" } else { "capture" }, wait) {
+            instance::Start::First(l) => Some(l),
+            instance::Start::Other => return,
+            instance::Start::Alone => None,
+        }
+    };
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
+    if let Some(l) = listener {
+        let p = proxy.clone();
+        instance::serve(l, move |cmd| {
+            let _ = p.send_event(UserEvent::Remote(cmd));
+        });
+    }
     let mut app = App {
         s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_quit: None, hotkeys: None, hotkey_busy: false,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
@@ -142,7 +164,8 @@ impl App {
         };
         let grabbed = started.elapsed();
         let wins = capture::windows();
-        match Overlay::open(el, shots, wins, self.s.default_dest()) {
+        let pen = Pen { color: self.s.pen_color(), size: self.s.pen_size(), palette: self.s.palette() };
+        match Overlay::open(el, shots, wins, self.s.default_dest(), pen) {
             Ok(o) => self.overlay = Some(o),
             Err(e) => {
                 self.toast(el, &t("Не удалось снять экран"), &e, None, Click::None, true, 8);
@@ -226,6 +249,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
             UserEvent::Hotkey | UserEvent::TrayClick => self.capture(el),
+            UserEvent::Remote(cmd) => {
+                if cmd == "capture" {
+                    self.capture(el);
+                }
+            }
             UserEvent::Menu(id) => {
                 if Some(&id) == self.menu_shot.as_ref() {
                     self.capture(el);
@@ -268,6 +296,11 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(i) = o.owns(id) {
                 o.event(i, ev);
                 if let Some(out) = o.outcome.take() {
+                    // the last colour and size are remembered for next time
+                    if (o.pen.color, o.pen.size) != (self.s.pen_color(), self.s.pen_size()) {
+                        self.s.set_pen(o.pen.color, o.pen.size);
+                        self.s.save();
+                    }
                     self.overlay = None;
                     self.handle_outcome(el, out);
                 }

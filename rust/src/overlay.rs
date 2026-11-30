@@ -1,20 +1,22 @@
 //! The capture overlay: one borderless window per monitor showing its frozen picture, dimmed outside the
 //! selection. Drag to select (or click a window / the desktop), move and resize with the grips, a magnifier
-//! near the cursor, and the action bar: upload, copy, save, close.
+//! near the cursor, the drawing tools beside the selection and the action bar: upload, copy, save, close.
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, FillRule, Mask, Pixmap, PixmapPaint, Transform};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 
 use crate::capture::{Shot, WinRect};
 use crate::gfx::{self, rgba};
 use crate::i18n::{f, t};
+use crate::shapes::{self, Shape, Tool, TOOLS};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct R {
@@ -50,6 +52,7 @@ enum Mode {
     Selecting,
     Moving,
     Resizing(usize),
+    Drawing,
 }
 
 struct Win {
@@ -61,10 +64,28 @@ struct Win {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Btn {
+    Tool(Tool),
+    Color,
+    Undo,
+    Swatch(usize),
     Upload,
     Copy,
     Save,
     Close,
+}
+
+/// The drawing colour and size the overlay starts with (from settings) and ends with (saved back).
+#[derive(Clone)]
+pub struct Pen {
+    pub color: (u8, u8, u8),
+    pub size: u32,
+    pub palette: Vec<(u8, u8, u8)>,
+}
+
+/// Where the bars and their buttons are for the current selection.
+struct Layout {
+    bars: Vec<R>,
+    btns: Vec<(Btn, R)>,
 }
 
 pub struct Overlay {
@@ -85,13 +106,24 @@ pub struct Overlay {
     mods: ModifiersState,
     pub dest: String,
     pub outcome: Option<Outcome>,
+    pub pen: Pen,
+    tool: Option<Tool>,
+    palette_open: bool,
+    shapes: Vec<Shape>,
+    cur: Option<Shape>,
+    /// The text being typed: its index in `shapes`.
+    editing: Option<usize>,
+    size_tip_until: Option<Instant>,
+    last_click: Option<Instant>,
+    /// The selection as a clip mask (shapes stay inside it), remade when the selection changes.
+    mask: Option<(R, usize, Mask)>,
 }
 
 const DIM: u8 = 115;
 const ACCENT: (u8, u8, u8) = (30, 136, 229);
 
 impl Overlay {
-    pub fn open(el: &ActiveEventLoop, shots: Vec<Shot>, windows: Vec<WinRect>, dest: String) -> Result<Overlay, String> {
+    pub fn open(el: &ActiveEventLoop, shots: Vec<Shot>, windows: Vec<WinRect>, dest: String, pen: Pen) -> Result<Overlay, String> {
         let mut wins = Vec::new();
         for s in &shots {
             let mut attrs = Window::default_attributes()
@@ -122,6 +154,8 @@ impl Overlay {
             shots, windows, wins, active: 0, sel: None, mode: Mode::Idle, down: (0.0, 0.0),
             sel_down: R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, dragged: false, mouse: (-1000.0, -1000.0), mouse_win: 0,
             hover_win: None, down_win: None, hover_btn: None, mods: ModifiersState::empty(), dest, outcome: None,
+            pen, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
+            last_click: None, mask: None,
         };
         for w in &ov.wins {
             w.window.set_visible(true);
@@ -163,18 +197,17 @@ impl Overlay {
             WindowEvent::MouseInput { state, button, .. } => match (state, button) {
                 (ElementState::Pressed, MouseButton::Left) => self.mouse_down(i),
                 (ElementState::Released, MouseButton::Left) => self.mouse_up(i),
-                (ElementState::Pressed, MouseButton::Right) => {
-                    if self.sel.is_some() {
-                        self.sel = None;
-                        self.mode = Mode::Idle;
-                        self.redraw_all();
-                    } else {
-                        self.finish_cancel();
-                    }
-                }
+                (ElementState::Pressed, MouseButton::Right) => self.right_click(),
                 _ => {}
             },
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(event.logical_key),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y > 0.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
+                };
+                self.wheel(up);
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(event),
             _ => {}
         }
     }
@@ -191,16 +224,23 @@ impl Overlay {
         self.grips().iter().position(|(gx, gy)| (x - gx).abs() <= 7.0 * k && (y - gy).abs() <= 7.0 * k)
     }
 
-    fn buttons(&self) -> Vec<(Btn, R)> {
-        let Some(s) = self.sel else { return vec![] };
-        if self.mode != Mode::Idle {
-            return vec![];
+    fn bars_visible(&self) -> bool {
+        self.sel.is_some() && matches!(self.mode, Mode::Idle | Mode::Drawing)
+    }
+
+    fn layout(&self) -> Layout {
+        let mut out = Layout { bars: vec![], btns: vec![] };
+        let Some(s) = self.sel else { return out };
+        if !self.bars_visible() {
+            return out;
         }
         let k = self.k(self.active);
         let (bs, pad, gap) = (34.0 * k, 4.0 * k, 8.0 * k);
-        let list = [Btn::Upload, Btn::Copy, Btn::Save, Btn::Close];
-        let (aw, ah) = (list.len() as f32 * bs + 2.0 * pad, bs + 2.0 * pad);
         let mon = self.screen(self.active);
+
+        // the action bar under the selection (above it, or inside, when there is no room)
+        let actions = [Btn::Upload, Btn::Copy, Btn::Save, Btn::Close];
+        let (aw, ah) = (actions.len() as f32 * bs + 2.0 * pad, bs + 2.0 * pad);
         let mut ay = s.y + s.h + gap;
         if ay + ah > mon.h - gap {
             ay = s.y - gap - ah;
@@ -208,15 +248,53 @@ impl Overlay {
                 ay = s.y + s.h - ah - gap;
             }
         }
-        let ax = (s.x + s.w - aw).clamp(gap, mon.w - aw - gap);
-        list.iter().enumerate().map(|(n, b)| (*b, R { x: ax + pad + n as f32 * bs, y: ay + pad, w: bs, h: bs })).collect()
-    }
+        let ax = (s.x + s.w - aw).clamp(gap, (mon.w - aw - gap).max(gap));
+        let abar = R { x: ax, y: ay, w: aw, h: ah };
 
-    fn bar(&self) -> Option<R> {
-        let b = self.buttons();
-        let k = self.k(self.active);
-        let (first, last) = (b.first()?, b.last()?);
-        Some(R { x: first.1.x - 4.0 * k, y: first.1.y - 4.0 * k, w: last.1.x + last.1.w - first.1.x + 8.0 * k, h: first.1.h + 8.0 * k })
+        // the tools to the right of the selection (left, or inside, when there is no room), bottoms aligned
+        let mut tools: Vec<Btn> = TOOLS.iter().map(|t| Btn::Tool(*t)).collect();
+        tools.push(Btn::Color);
+        tools.push(Btn::Undo);
+        let (tw, th) = (bs + 2.0 * pad, tools.len() as f32 * bs + 2.0 * pad);
+        let mut tx = s.x + s.w + gap;
+        if tx + tw > mon.w - gap {
+            tx = s.x - gap - tw;
+            if tx < gap {
+                tx = s.x + s.w - tw - gap;
+            }
+        }
+        let ty = (s.y + s.h - th).min(mon.h - th - gap).max(gap);
+        let mut tbar = R { x: tx, y: ty, w: tw, h: th };
+        let overlap = tbar.x < abar.x + abar.w && abar.x < tbar.x + tbar.w && tbar.y < abar.y + abar.h && abar.y < tbar.y + tbar.h;
+        if overlap {
+            tbar.y = (abar.y - gap - th).max(gap);
+        }
+        out.bars.push(tbar);
+        out.bars.push(abar);
+        for (n, b) in tools.iter().enumerate() {
+            out.btns.push((*b, R { x: tbar.x + pad, y: tbar.y + pad + n as f32 * bs, w: bs, h: bs }));
+        }
+        for (n, b) in actions.iter().enumerate() {
+            out.btns.push((*b, R { x: abar.x + pad + n as f32 * bs, y: abar.y + pad, w: bs, h: bs }));
+        }
+
+        // the colours, in a row beside the colour button
+        if self.palette_open {
+            let cb = out.btns.iter().find(|(b, _)| *b == Btn::Color).map(|(_, r)| *r).unwrap_or(tbar);
+            let sw = 26.0 * k;
+            let n = self.pen.palette.len();
+            let (pw, ph) = (n as f32 * sw + 2.0 * pad, sw + 2.0 * pad);
+            let mut px = tbar.x - gap - pw;
+            if px < gap {
+                px = tbar.x + tbar.w + gap;
+            }
+            let pr = R { x: px, y: cb.y + (cb.h - ph) / 2.0, w: pw, h: ph };
+            out.bars.push(pr);
+            for i in 0..n {
+                out.btns.push((Btn::Swatch(i), R { x: pr.x + pad + i as f32 * sw, y: pr.y + pad, w: sw, h: sw }));
+            }
+        }
+        out
     }
 
     fn mouse_move(&mut self, i: usize, x: f32, y: f32) {
@@ -235,6 +313,19 @@ impl Overlay {
                 let s = self.sel_down;
                 self.sel = Some(R { x: (s.x + dx).clamp(0.0, mon.w - s.w), y: (s.y + dy).clamp(0.0, mon.h - s.h), ..s });
             }
+            Mode::Drawing => {
+                if let Some(c) = self.cur.as_mut() {
+                    match c {
+                        Shape::Stroke { pts, .. } => {
+                            if pts.last().map(|p| (p.0 - x).abs() + (p.1 - y).abs() >= 1.0).unwrap_or(true) {
+                                pts.push((x, y));
+                            }
+                        }
+                        Shape::Line { b, .. } | Shape::Rect { b, .. } | Shape::Hide { b, .. } => *b = (x, y),
+                        _ => {}
+                    }
+                }
+            }
             Mode::Resizing(g) => {
                 let s = self.sel_down;
                 let (mut l, mut t, mut r, mut b) = (s.x, s.y, s.x + s.w, s.y + s.h);
@@ -251,9 +342,16 @@ impl Overlay {
                     self.hover_win = self.windows.iter().find(|w| sx >= w.x as f32 && sy >= w.y as f32 && sx < (w.x + w.w) as f32 && sy < (w.y + w.h) as f32)
                         .map(|w| R { x: (w.x - self.shots[i].x) as f32, y: (w.y - self.shots[i].y) as f32, w: w.w as f32, h: w.h as f32 }.clamp(self.shots[i].w as f32, self.shots[i].h as f32));
                 }
-                self.hover_btn = if i == self.active { self.buttons().iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| *b) } else { None };
+                self.hover_btn = if i == self.active { self.layout().btns.iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| *b) } else { None };
+                let in_sel = i == self.active && self.sel.map(|s| s.contains(x, y)).unwrap_or(false);
                 let cursor = if self.hover_btn.is_some() {
                     CursorIcon::Pointer
+                } else if in_sel && self.tool == Some(Tool::Text) {
+                    CursorIcon::Text
+                } else if in_sel && self.tool.is_some() {
+                    CursorIcon::Crosshair
+                } else if self.tool.is_some() && self.sel.is_some() {
+                    CursorIcon::Default
                 } else if i == self.active && self.hit_grip(x, y).is_some() {
                     match self.hit_grip(x, y).unwrap() { 0 | 4 => CursorIcon::NwseResize, 2 | 6 => CursorIcon::NeswResize, 1 | 5 => CursorIcon::NsResize, _ => CursorIcon::EwResize }
                 } else if i == self.active && self.sel.map(|s| s.contains(x, y)).unwrap_or(false) {
@@ -270,65 +368,270 @@ impl Overlay {
     fn mouse_down(&mut self, i: usize) {
         let (x, y) = self.mouse;
         if i == self.active {
-            if let Some(b) = self.hover_btn {
+            let lay = self.layout();
+            if let Some(b) = lay.btns.iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| *b) {
                 self.press(b);
                 return;
             }
-            if self.bar().map(|r| r.contains(x, y)).unwrap_or(false) {
+            let on_bar = lay.bars.iter().any(|r| r.contains(x, y));
+            if self.palette_open {
+                self.palette_open = false;
+                self.redraw_all();
+            }
+            if on_bar {
                 return;
             }
         }
         self.down = (x, y);
         self.dragged = false;
-        if self.sel.is_some() && i == self.active {
-            if let Some(g) = self.hit_grip(x, y) {
-                self.sel_down = self.sel.unwrap();
+        if let (Some(s), true) = (self.sel, i == self.active) {
+            let grip = self.hit_grip(x, y);
+            if let Some(tool) = self.tool {
+                if s.contains(x, y) {
+                    self.start_shape(tool, x, y);
+                    return;
+                }
+            }
+            if let Some(g) = grip {
+                self.commit_text();
+                self.sel_down = s;
                 self.mode = Mode::Resizing(g);
                 return;
             }
-            if self.sel.unwrap().contains(x, y) {
-                self.sel_down = self.sel.unwrap();
+            self.commit_text();
+            if self.tool.is_some() {
+                return; // with a tool, clicks outside the selection do nothing (the drawing stays)
+            }
+            if s.contains(x, y) {
+                self.sel_down = s;
                 self.mode = Mode::Moving;
                 return;
             }
+        } else if self.sel.is_some() && self.tool.is_some() {
+            return;
         }
         self.active = i;
         self.down_win = self.hover_win;
         self.hover_win = None;
         self.sel = None;
+        self.shapes.clear();
         self.mode = Mode::Selecting;
         self.redraw_all();
     }
 
     fn mouse_up(&mut self, i: usize) {
-        if self.mode == Mode::Selecting {
-            let tiny = self.sel.map(|s| s.w < 3.0 || s.h < 3.0).unwrap_or(true);
-            if !self.dragged || tiny {
-                // a click: the window under it, or the whole monitor
-                self.sel = Some(self.down_win.unwrap_or(self.screen(i)));
-                self.active = i;
+        match self.mode {
+            Mode::Selecting => {
+                let tiny = self.sel.map(|s| s.w < 3.0 || s.h < 3.0).unwrap_or(true);
+                if !self.dragged || tiny {
+                    // a click: the window under it, or the whole monitor
+                    self.sel = Some(self.down_win.unwrap_or(self.screen(i)));
+                    self.active = i;
+                }
             }
+            Mode::Drawing => {
+                if let Some(mut c) = self.cur.take() {
+                    if !c.trivial() {
+                        c.bake(&self.shots[self.active].image);
+                        self.shapes.push(c);
+                    }
+                }
+            }
+            Mode::Moving if !self.dragged => {
+                // a double click inside the selection copies it
+                let now = Instant::now();
+                if self.last_click.map(|t| now - t < Duration::from_millis(450)).unwrap_or(false) {
+                    self.mode = Mode::Idle;
+                    self.finish("copy");
+                    return;
+                }
+                self.last_click = Some(now);
+            }
+            _ => {}
         }
         self.mode = Mode::Idle;
         self.redraw_all();
     }
 
-    fn key(&mut self, key: Key) {
+    fn right_click(&mut self) {
+        if self.mode == Mode::Drawing {
+            self.cur = None;
+            self.mode = Mode::Idle;
+        } else if self.editing.is_some() {
+            self.commit_text();
+        } else if self.sel.is_some() {
+            self.sel = None;
+            self.shapes.clear();
+            self.tool = None;
+            self.palette_open = false;
+            self.mode = Mode::Idle;
+        } else {
+            self.finish_cancel();
+            return;
+        }
+        self.redraw_all();
+    }
+
+    fn wheel(&mut self, up: bool) {
+        let n = (self.pen.size as i32 + if up { 1 } else { -1 }).clamp(1, 20) as u32;
+        self.pen.size = n;
+        let px = n as f32 * self.k(self.active);
+        if let Some(Shape::Text { size, .. }) = self.editing.and_then(|e| self.shapes.get_mut(e)) {
+            *size = px;
+        }
+        self.size_tip_until = Some(Instant::now() + Duration::from_millis(1200));
+        self.redraw_all();
+    }
+
+    fn color(&self) -> Color {
+        rgba(self.pen.color.0, self.pen.color.1, self.pen.color.2, 255)
+    }
+
+    fn start_shape(&mut self, tool: Tool, x: f32, y: f32) {
+        self.commit_text();
+        let (color, size) = (self.color(), self.pen.size as f32 * self.k(self.active));
+        let p = (x, y);
+        let shape = match tool {
+            Tool::Pen | Tool::Marker => Shape::Stroke { pts: vec![p], color, size, marker: tool == Tool::Marker },
+            Tool::Line | Tool::Arrow => Shape::Line { a: p, b: p, color, size, arrow: tool == Tool::Arrow },
+            Tool::Rect | Tool::Ellipse => Shape::Rect { a: p, b: p, color, size, ellipse: tool == Tool::Ellipse },
+            Tool::Pixelate | Tool::Blur => Shape::Hide { a: p, b: p, smooth: tool == Tool::Blur, patch: None },
+            Tool::Step => {
+                let n = self.shapes.iter().filter(|s| matches!(s, Shape::Step { .. })).count() as u32 + 1;
+                self.shapes.push(Shape::Step { c: p, n, color, size });
+                self.redraw_all();
+                return;
+            }
+            Tool::Text => {
+                let pos = (x, y - shapes::text_px(size) * 0.8);
+                self.shapes.push(Shape::Text { pos, text: String::new(), color, size, editing: true });
+                self.editing = Some(self.shapes.len() - 1);
+                self.redraw_all();
+                return;
+            }
+        };
+        self.cur = Some(shape);
+        self.mode = Mode::Drawing;
+        self.redraw_all();
+    }
+
+    /// Ends typing: the text stays (or goes, when empty).
+    fn commit_text(&mut self) {
+        let Some(e) = self.editing.take() else { return };
+        let mut empty = false;
+        if let Some(Shape::Text { editing, text, .. }) = self.shapes.get_mut(e) {
+            *editing = false;
+            empty = text.trim().is_empty();
+        }
+        if empty {
+            self.shapes.remove(e);
+        }
+        self.redraw_all();
+    }
+
+    fn undo(&mut self) {
+        match self.editing.take() {
+            Some(e) => {
+                self.shapes.remove(e);
+            }
+            None => {
+                self.shapes.pop();
+            }
+        }
+        self.redraw_all();
+    }
+
+    /// Typing into the text being edited; true when the key was used.
+    fn type_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(e) = self.editing else { return false };
         let ctrl = self.mods.control_key() || self.mods.super_key();
-        match key.as_ref() {
-            Key::Named(NamedKey::Escape) => self.finish_cancel(),
-            Key::Named(NamedKey::Enter) => self.finish("copy"),
-            Key::Character(c) if ctrl => match c.to_lowercase().as_str() {
-                "c" | "с" => self.finish("copy"),
-                "s" | "ы" => self.finish("save"),
-                "d" | "в" => self.finish("upload"),
-                "a" | "ф" => {
+        if ctrl {
+            if matches!(ev.physical_key, PhysicalKey::Code(KeyCode::KeyV)) {
+                if let Ok(clip) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    if let Some(Shape::Text { text, .. }) = self.shapes.get_mut(e) {
+                        text.push_str(&clip.replace("\r\n", "\n").replace('\r', "\n"));
+                    }
+                    self.redraw_all();
+                }
+                return true;
+            }
+            return false;
+        }
+        let shift = self.mods.shift_key();
+        match ev.logical_key.as_ref() {
+            Key::Named(NamedKey::Escape) => {
+                self.commit_text();
+                return true;
+            }
+            Key::Named(NamedKey::Enter) if !shift => {
+                self.commit_text();
+                return true;
+            }
+            _ => {}
+        }
+        let Some(Shape::Text { text, .. }) = self.shapes.get_mut(e) else { return false };
+        match ev.logical_key.as_ref() {
+            Key::Named(NamedKey::Enter) => text.push('\n'),
+            Key::Named(NamedKey::Backspace) => {
+                text.pop();
+            }
+            _ => match ev.text.as_ref() {
+                Some(s) if s.chars().all(|c| !c.is_control()) => text.push_str(s),
+                _ => return false,
+            },
+        }
+        self.redraw_all();
+        true
+    }
+
+    fn key(&mut self, ev: KeyEvent) {
+        if self.type_key(&ev) {
+            return;
+        }
+        let ctrl = self.mods.control_key() || self.mods.super_key();
+        let code = match ev.physical_key {
+            PhysicalKey::Code(c) => Some(c),
+            _ => None,
+        };
+        // letters by their place on the keyboard, so they work in any layout
+        if ctrl {
+            match code {
+                Some(KeyCode::KeyC) => return self.finish("copy"),
+                Some(KeyCode::KeyS) => return self.finish("save"),
+                Some(KeyCode::KeyD) => return self.finish("upload"),
+                Some(KeyCode::KeyZ) => return self.undo(),
+                Some(KeyCode::KeyA) => {
+                    if self.mouse_win != self.active {
+                        self.shapes.clear();
+                    }
                     self.active = self.mouse_win;
                     self.sel = Some(self.screen(self.active));
                     self.redraw_all();
+                    return;
                 }
                 _ => {}
-            },
+            }
+        } else if self.sel.is_some() && !self.mods.alt_key() {
+            let tool = match code {
+                Some(KeyCode::KeyP) => Some(Tool::Pen),
+                Some(KeyCode::KeyL) => Some(Tool::Line),
+                Some(KeyCode::KeyA) => Some(Tool::Arrow),
+                Some(KeyCode::KeyR) => Some(Tool::Rect),
+                Some(KeyCode::KeyE) => Some(Tool::Ellipse),
+                Some(KeyCode::KeyM) => Some(Tool::Marker),
+                Some(KeyCode::KeyT) => Some(Tool::Text),
+                Some(KeyCode::KeyN) => Some(Tool::Step),
+                Some(KeyCode::KeyB) => Some(Tool::Pixelate),
+                Some(KeyCode::KeyU) => Some(Tool::Blur),
+                _ => None,
+            };
+            if let Some(tl) = tool {
+                return self.press(Btn::Tool(tl));
+            }
+        }
+        match ev.logical_key.as_ref() {
+            Key::Named(NamedKey::Escape) => self.finish_cancel(),
+            Key::Named(NamedKey::Enter) => self.finish("copy"),
             Key::Named(n @ (NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
                 if let Some(mut s) = self.sel {
                     let step = if ctrl { 10.0 } else { 1.0 };
@@ -356,6 +659,27 @@ impl Overlay {
 
     fn press(&mut self, b: Btn) {
         match b {
+            Btn::Tool(tl) => {
+                self.commit_text();
+                self.tool = if self.tool == Some(tl) { None } else { Some(tl) };
+                self.redraw_all();
+            }
+            Btn::Color => {
+                self.palette_open = !self.palette_open;
+                self.redraw_all();
+            }
+            Btn::Undo => self.undo(),
+            Btn::Swatch(n) => {
+                if let Some(c) = self.pen.palette.get(n).copied() {
+                    self.pen.color = c;
+                    let col = self.color();
+                    if let Some(Shape::Text { color, .. }) = self.editing.and_then(|e| self.shapes.get_mut(e)) {
+                        *color = col;
+                    }
+                }
+                self.palette_open = false;
+                self.redraw_all();
+            }
             Btn::Upload => self.finish("upload"),
             Btn::Copy => self.finish("copy"),
             Btn::Save => self.finish("save"),
@@ -364,6 +688,7 @@ impl Overlay {
     }
 
     fn finish(&mut self, action: &'static str) {
+        self.commit_text();
         let Some(s) = self.sel else { return };
         let shot = &self.shots[self.active];
         let (x, y, w, h) = (s.x.round() as u32, s.y.round() as u32, s.w.round().max(1.0) as u32, s.h.round().max(1.0) as u32);
@@ -375,6 +700,19 @@ impl Overlay {
             let len = (w.min(shot.w - x) * 4) as usize;
             let dst = (row * w * 4) as usize;
             out.as_mut()[dst..dst + len].copy_from_slice(&src[start..start + len]);
+        }
+        if !self.shapes.is_empty() {
+            // the drawing on top, moved so the selection's corner is (0, 0)
+            if let Some(mut pm) = Pixmap::new(w, h) {
+                pm.data_mut().copy_from_slice(out.as_raw());
+                for sh in &self.shapes {
+                    sh.draw(&mut pm, &shot.image, (x as f32, y as f32), None);
+                }
+                for px in pm.data_mut().chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                out.as_mut().copy_from_slice(pm.data());
+            }
         }
         self.outcome = Some(Outcome::Done(out, action));
         self.close();
@@ -399,12 +737,23 @@ impl Overlay {
         let font = gfx::ui_font();
         let active = i == self.active;
         let sel = if active { self.sel } else { None };
-        let buttons = if active { self.buttons() } else { vec![] };
-        let bar = if active { self.bar() } else { None };
+        let lay = if active { self.layout() } else { Layout { bars: vec![], btns: vec![] } };
+        // the selection as a clip mask for the drawing (made again only when it changes)
+        if let (true, Some(s)) = (active, sel) {
+            let stale = !matches!(&self.mask, Some((r, n, _)) if *r == s && *n == i);
+            if stale {
+                let (w, h) = (self.shots[i].w, self.shots[i].h);
+                if let (Some(mut m), Some(rect)) = (Mask::new(w, h), gfx::rect(s.x, s.y, s.w, s.h)) {
+                    m.fill_path(&tiny_skia::PathBuilder::from_rect(rect), FillRule::Winding, false, Transform::identity());
+                    self.mask = Some((s, i, m));
+                }
+            }
+        }
+        let tip_size = self.size_tip_until.map(|u| Instant::now() < u).unwrap_or(false);
         let hover_btn = self.hover_btn;
         let hover_win = if i == self.mouse_win && self.sel.is_none() && self.mode == Mode::Idle { self.hover_win } else { None };
         let (mx, my) = self.mouse;
-        let show_loupe = i == self.mouse_win && (self.mode == Mode::Selecting || self.mode != Mode::Moving && self.sel.is_none() || matches!(self.mode, Mode::Resizing(_)));
+        let show_loupe = i == self.mouse_win && (self.mode == Mode::Selecting || self.mode == Mode::Idle && self.sel.is_none() || matches!(self.mode, Mode::Resizing(_)));
         let shot = &self.shots[i];
         let win = &mut self.wins[i];
         win.frame.data_mut().copy_from_slice(win.dimmed.data());
@@ -414,6 +763,12 @@ impl Overlay {
         for r in [sel, hover_win].into_iter().flatten() {
             copy_rect(fr, &shot.image, r);
         }
+        if sel.is_some() {
+            let clip = self.mask.as_ref().filter(|(_, n, _)| *n == i).map(|(_, _, m)| m);
+            for sh in self.shapes.iter().chain(self.cur.iter()) {
+                sh.draw(fr, &shot.image, (0.0, 0.0), clip);
+            }
+        }
         if let Some(r) = hover_win {
             gfx::stroke_round(fr, r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0, 0.0, rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255), (2.0 * k).max(2.0));
             label(fr, font, r.x, r.y, &format!("{} × {}", r.w as i32, r.h as i32), rgba(ACCENT.0, ACCENT.1, ACCENT.2, 225), k);
@@ -422,7 +777,7 @@ impl Overlay {
             // dashed frame: black under white
             gfx::stroke_round(fr, s.x - 0.5, s.y - 0.5, s.w + 1.0, s.h + 1.0, 0.0, rgba(0, 0, 0, 170), 1.0);
             dashed(fr, s, rgba(255, 255, 255, 255));
-            if self.mode == Mode::Idle {
+            if self.mode == Mode::Idle && self.tool.is_none() {
                 for (gx, gy) in grips_of(s) {
                     let g = 7.0 * k;
                     gfx::fill_rect(fr, gx - g / 2.0, gy - g / 2.0, g, g, rgba(255, 255, 255, 255));
@@ -438,33 +793,92 @@ impl Overlay {
             gfx::fill_round(fr, hx, hy, tw, 44.0 * k, 10.0 * k, rgba(20, 20, 20, 215));
             font.draw(fr, &text, hx + 14.0 * k, hy + 27.0 * k, px, rgba(255, 255, 255, 255));
         }
-        if let Some(b) = bar {
-            gfx::fill_round(fr, b.x - 1.0, b.y + 2.0, b.w + 2.0, b.h + 2.0, 9.0 * k, rgba(0, 0, 0, 60));
-            gfx::fill_round(fr, b.x, b.y, b.w, b.h, 8.0 * k, rgba(250, 251, 252, 255));
-            for (btn, r) in &buttons {
-                if Some(*btn) == hover_btn {
-                    gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, rgba(232, 236, 242, 255));
-                }
-                let name = match btn { Btn::Upload => "upload", Btn::Copy => "copy", Btn::Save => "save", Btn::Close => "close" };
-                gfx::icon(fr, name, r.x + r.w / 2.0, r.y + r.h / 2.0, rgba(45, 45, 48, 255));
+        for (n, b) in lay.bars.iter().enumerate() {
+            let r = if n == 2 { 7.0 * k } else { 8.0 * k };
+            gfx::fill_round(fr, b.x - 1.0, b.y + 2.0, b.w + 2.0, b.h + 2.0, r + 1.0, rgba(0, 0, 0, 60));
+            gfx::fill_round(fr, b.x, b.y, b.w, b.h, r, rgba(250, 251, 252, 255));
+        }
+        let ink = rgba(45, 45, 48, 255);
+        let pen_color = rgba(self.pen.color.0, self.pen.color.1, self.pen.color.2, 255);
+        for (btn, r) in &lay.btns {
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let on = matches!(btn, Btn::Tool(tl) if Some(*tl) == self.tool) || (*btn == Btn::Color && self.palette_open);
+            if on {
+                gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255));
+            } else if Some(*btn) == hover_btn && !matches!(btn, Btn::Swatch(_)) {
+                gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, rgba(232, 236, 242, 255));
             }
-            if let Some((btn, r)) = buttons.iter().find(|(b, _)| Some(*b) == hover_btn) {
-                let tip = match btn {
-                    Btn::Upload => f("Загрузить в {0} (Ctrl+D)", &[&self.dest]),
-                    Btn::Copy => t("Копировать (Ctrl+C)"),
-                    Btn::Save => t("Сохранить (Ctrl+S)"),
-                    Btn::Close => t("Закрыть (Esc)"),
-                };
-                let px = 12.0 * k;
-                let tw = font.width(&tip, px) + 14.0 * k;
-                let mut ty = b.y + b.h + 6.0 * k;
-                if ty + 24.0 * k > h as f32 {
-                    ty = b.y - 30.0 * k;
+            let ink = if on { rgba(255, 255, 255, 255) } else { ink };
+            match btn {
+                Btn::Tool(tl) => shapes::draw_tool_icon(fr, *tl, cx, cy, ink, k),
+                Btn::Color => {
+                    gfx::circle(fr, cx, cy, 9.0 * k, rgba(255, 255, 255, 255));
+                    gfx::circle(fr, cx, cy, 8.0 * k, pen_color);
+                    if let Some(p) = tiny_skia::PathBuilder::from_circle(cx, cy, 9.0 * k) {
+                        fr.stroke_path(&p, &gfx::paint(rgba(0, 0, 0, 90)), &tiny_skia::Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+                    }
                 }
-                let tx = (r.x + r.w / 2.0 - tw / 2.0).clamp(4.0, w as f32 - tw - 4.0);
-                gfx::fill_round(fr, tx, ty, tw, 24.0 * k, 5.0 * k, rgba(32, 32, 34, 235));
+                Btn::Undo => gfx::icon(fr, "undo", cx, cy, ink),
+                Btn::Swatch(n) => {
+                    let (cr, cg, cb) = self.pen.palette[*n];
+                    let rad = if Some(*btn) == hover_btn { 10.0 * k } else { 9.0 * k };
+                    gfx::circle(fr, cx, cy, rad, rgba(cr, cg, cb, 255));
+                    if let Some(p) = tiny_skia::PathBuilder::from_circle(cx, cy, rad) {
+                        fr.stroke_path(&p, &gfx::paint(rgba(0, 0, 0, 70)), &tiny_skia::Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
+                    }
+                    if (cr, cg, cb) == self.pen.color {
+                        let dot = if cr as u32 + cg as u32 + cb as u32 > 600 { rgba(40, 40, 40, 255) } else { rgba(255, 255, 255, 255) };
+                        gfx::circle(fr, cx, cy, 3.0 * k, dot);
+                    }
+                }
+                Btn::Upload => gfx::icon(fr, "upload", cx, cy, ink),
+                Btn::Copy => gfx::icon(fr, "copy", cx, cy, ink),
+                Btn::Save => gfx::icon(fr, "save", cx, cy, ink),
+                Btn::Close => gfx::icon(fr, "close", cx, cy, ink),
+            }
+        }
+        // the tip of the button under the cursor: beside a tool, under an action
+        if let Some((btn, r)) = lay.btns.iter().find(|(b, _)| Some(*b) == hover_btn) {
+            let tip = match btn {
+                Btn::Tool(tl) => t(tl.tip()),
+                Btn::Color => t("Цвет"),
+                Btn::Undo => t("Отменить (Ctrl+Z)"),
+                Btn::Swatch(_) => String::new(),
+                Btn::Upload => f("Загрузить в {0} (Ctrl+D)", &[&self.dest]),
+                Btn::Copy => t("Копировать (Ctrl+C)"),
+                Btn::Save => t("Сохранить (Ctrl+S)"),
+                Btn::Close => t("Закрыть (Esc)"),
+            };
+            if !tip.is_empty() {
+                let px = 12.0 * k;
+                let (tw, th) = (font.width(&tip, px) + 14.0 * k, 24.0 * k);
+                let vertical = matches!(btn, Btn::Tool(_) | Btn::Color | Btn::Undo);
+                let (tx, ty) = if vertical {
+                    let bar = lay.bars[0];
+                    let mut tx = bar.x - 6.0 * k - tw;
+                    if tx < 4.0 {
+                        tx = bar.x + bar.w + 6.0 * k;
+                    }
+                    (tx, r.y + (r.h - th) / 2.0)
+                } else {
+                    let bar = lay.bars[1];
+                    let mut ty = bar.y + bar.h + 6.0 * k;
+                    if ty + th > h as f32 {
+                        ty = bar.y - th - 6.0 * k;
+                    }
+                    ((r.x + r.w / 2.0 - tw / 2.0).clamp(4.0, w as f32 - tw - 4.0), ty)
+                };
+                gfx::fill_round(fr, tx, ty, tw, th, 5.0 * k, rgba(32, 32, 34, 235));
                 font.draw(fr, &tip, tx + 7.0 * k, ty + 16.5 * k, px, rgba(255, 255, 255, 255));
             }
+        }
+        if tip_size && active && i == self.mouse_win {
+            let text = f("Размер {0}", &[&self.pen.size.to_string()]);
+            let px = 13.0 * k;
+            let tw = font.width(&text, px) + 14.0 * k;
+            let (tx, ty) = ((mx + 16.0 * k).min(w as f32 - tw - 4.0), (my + 16.0 * k).min(h as f32 - 30.0 * k));
+            gfx::fill_round(fr, tx, ty, tw, 26.0 * k, 5.0 * k, rgba(32, 32, 34, 235));
+            font.draw(fr, &text, tx + 7.0 * k, ty + 18.0 * k, px, rgba(255, 255, 255, 255));
         }
         if show_loupe && mx >= 0.0 && my >= 0.0 && mx < w as f32 && my < h as f32 {
             loupe(fr, &shot.image, mx, my, k, (shot.x as f32 + mx) as i32, (shot.y as f32 + my) as i32);

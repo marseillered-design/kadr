@@ -141,6 +141,36 @@ impl Settings {
         if d.contains(&self.default_destination) { self.default_destination.clone() } else { CATBOX.into() }
     }
 
+    /// The drawing colour: the C# version stores an ARGB number, the Qt version "#rrggbb".
+    pub fn pen_color(&self) -> (u8, u8, u8) {
+        self.extra.get("PenColor").and_then(color_of).unwrap_or((229, 57, 53))
+    }
+
+    pub fn pen_size(&self) -> u32 {
+        self.extra.get("PenSize").and_then(|v| v.as_u64()).map(|n| n as u32).filter(|n| (1..=20).contains(n)).unwrap_or(4)
+    }
+
+    /// Colours offered in the palette (settings "Palette", up to 12), else the built-in eight.
+    pub fn palette(&self) -> Vec<(u8, u8, u8)> {
+        let own: Vec<(u8, u8, u8)> = self.extra.get("Palette").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(color_of).take(12).collect()).unwrap_or_default();
+        if !own.is_empty() {
+            return own;
+        }
+        ["#e53935", "#fb8c00", "#fdd835", "#43a047", "#1e88e5", "#8e24aa", "#212121", "#ffffff"].iter().filter_map(|c| color_of(&Value::String(c.to_string()))).collect()
+    }
+
+    /// Remembers the last colour and size, in the form this file already uses.
+    pub fn set_pen(&mut self, c: (u8, u8, u8), size: u32) {
+        let number = matches!(self.extra.get("PenColor"), Some(Value::Number(_))) || (cfg!(windows) && !self.extra.contains_key("PenColor"));
+        let v = if number {
+            Value::from((0xFF00_0000u32 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32) as i32)
+        } else {
+            Value::String(format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2))
+        };
+        self.extra.insert("PenColor".into(), v);
+        self.extra.insert("PenSize".into(), Value::from(size));
+    }
+
     /// (modifiers, key) of the screenshot hotkey, from either stored form.
     pub fn hotkey_parts(&self) -> (bool, bool, bool, bool, String) {
         match &self.hotkey {
@@ -169,5 +199,24 @@ impl Settings {
             }
             _ => (false, false, true, false, "PgUp".into()),
         }
+    }
+}
+
+fn color_of(v: &Value) -> Option<(u8, u8, u8)> {
+    match v {
+        Value::Number(n) => {
+            let x = n.as_i64()? as u32;
+            Some(((x >> 16) as u8, (x >> 8) as u8, x as u8))
+        }
+        Value::String(s) => {
+            let h = s.trim().trim_start_matches('#');
+            let h = if h.len() == 8 { &h[2..] } else { h };
+            if h.len() != 6 {
+                return None;
+            }
+            let n = u32::from_str_radix(h, 16).ok()?;
+            Some(((n >> 16) as u8, (n >> 8) as u8, n as u8))
+        }
+        _ => None,
     }
 }
