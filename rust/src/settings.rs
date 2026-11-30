@@ -141,6 +141,11 @@ impl Settings {
         if d.contains(&self.default_destination) { self.default_destination.clone() } else { CATBOX.into() }
     }
 
+    /// Install new versions by themselves (on unless switched off).
+    pub fn auto_update(&self) -> bool {
+        self.extra.get("AutoUpdate").and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+
     /// The drawing colour: the C# version stores an ARGB number, the Qt version "#rrggbb".
     pub fn pen_color(&self) -> (u8, u8, u8) {
         self.extra.get("PenColor").and_then(color_of).unwrap_or((229, 57, 53))

@@ -268,6 +268,10 @@ impl SettingsApp {
             let auto = if cfg!(windows) { t("Запускать Кадр вместе с Windows") } else { t("Запускать Кадр вместе с системой") };
             ui.checkbox(&mut self.autostart, auto);
             ui.checkbox(&mut self.s.show_notifications, t("Показывать уведомления (об ошибках — всегда)"));
+            let mut auto = self.s.auto_update();
+            if ui.checkbox(&mut auto, t("Обновляться автоматически")).changed() {
+                self.s.extra.insert("AutoUpdate".into(), Value::Bool(auto));
+            }
         });
     }
 

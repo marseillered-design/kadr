@@ -14,7 +14,10 @@ copy at a time (a second launch asks the running one for a screenshot), the sett
 (egui, their own process: `kadr --settings`, `kadr --history`; same history.json as the other versions), start
 with the system, and Linux capture in pure Rust: X11 directly, Wayland through the desktop's screenshot portal.
 
-Next: installers, self-update, video, then the releases switch to this version.
+Stage 3: self-update from GitHub Releases (src/updater.rs; the same file names and install methods as the other
+versions, so their installed copies update into this one), uploading files given on the command line ("Send to"),
+icon and version details in Kadr.exe, packages built in CI (packaging/: Windows installer from
+installer/windows/kadr.iss, Kadr.app + .dmg, .deb/.rpm/AppImage). Then video, then the releases switch over.
 
 ## Build
 

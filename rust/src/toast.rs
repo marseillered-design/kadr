@@ -15,6 +15,8 @@ use crate::gfx::{self, rgba};
 
 pub enum Click {
     Open(String),
+    /// Tells the app (e.g. "update-install").
+    Command(String),
     None,
 }
 
@@ -91,7 +93,9 @@ impl Toast {
         self.window.set_visible(false);
     }
 
-    pub fn event(&mut self, ev: WindowEvent) {
+    /// Returns the command of a Click::Command notice that was clicked.
+    pub fn event(&mut self, ev: WindowEvent) -> Option<String> {
+        let mut cmd = None;
         match ev {
             WindowEvent::RedrawRequested => self.paint(),
             WindowEvent::CursorMoved { position, .. } => {
@@ -102,8 +106,12 @@ impl Toast {
             WindowEvent::MouseInput { state: ElementState::Released, button, .. } => {
                 let close_hit = self.mouse.0 > (W - 30.0) * self.k && self.mouse.1 < 30.0 * self.k;
                 if button == MouseButton::Left && !close_hit {
-                    if let Click::Open(target) = &self.click {
-                        let _ = opener::open(target);
+                    match &self.click {
+                        Click::Open(target) => {
+                            let _ = opener::open(target);
+                        }
+                        Click::Command(c) => cmd = Some(c.clone()),
+                        Click::None => {}
                     }
                 }
                 if !self.busy || close_hit {
@@ -112,6 +120,7 @@ impl Toast {
             }
             _ => {}
         }
+        cmd
     }
 
     fn paint(&mut self) {

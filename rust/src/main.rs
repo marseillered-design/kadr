@@ -17,6 +17,7 @@ mod shapes;
 mod system;
 mod toast;
 mod ui;
+mod updater;
 mod upload;
 
 use std::time::Instant;
@@ -42,7 +43,20 @@ enum UserEvent {
     Menu(MenuId),
     /// A second launch asked the running copy for something ("capture").
     Remote(String),
+    Update(Upd),
     Uploaded { toast: u64, dest: String, result: Result<(String, Option<String>), String> },
+}
+
+/// What an update check on its thread found.
+#[derive(Debug)]
+enum Upd {
+    Current(bool),
+    Error(bool, String),
+    /// .deb / .rpm: offered with a click, as they need the system password
+    Ask(updater::Release),
+    Ready(updater::Release, std::path::PathBuf, bool),
+    Installed,
+    Failed(String),
 }
 
 struct App {
@@ -60,6 +74,21 @@ struct App {
     registered: Option<HotKey>,
     /// The settings window asked to stop the hotkey; it comes back when that window closes.
     paused: bool,
+    menu_update: Option<MenuId>,
+    /// A .deb / .rpm update offered with a click.
+    asked: Option<updater::Release>,
+    updating: bool,
+    /// Uploads in progress (an update waits for them).
+    uploads: usize,
+    next_check: Instant,
+    /// A downloaded update waiting for Kadr to be idle.
+    pending: Option<(updater::Release, std::path::PathBuf, bool)>,
+    quit_at: Option<Instant>,
+    next_try: Instant,
+    updated: bool,
+    /// Started with image files: upload them, then quit (no tray).
+    files: Vec<std::path::PathBuf>,
+    files_mode: bool,
     overlay: Option<Overlay>,
     toasts: Vec<Toast>,
     next_toast: u64,
@@ -96,6 +125,7 @@ fn main() {
         }
         return;
     }
+    let files: Vec<std::path::PathBuf> = args.iter().skip(1).filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from).filter(|p| p.is_file()).collect();
     if let Some(w) = args.iter().find_map(|a| a.strip_prefix("--").filter(|w| *w == "settings" || *w == "history")) {
         ui::run(w);
         return;
@@ -104,7 +134,7 @@ fn main() {
     // one copy at a time: a second launch makes the running one take a screenshot (unless it is a --tray start)
     let tray_only = args.iter().any(|a| a == "--tray");
     let wait = if args.iter().any(|a| a == "--updated") { std::time::Duration::from_secs(20) } else { std::time::Duration::ZERO };
-    let listener = if selftest.is_some() {
+    let listener = if selftest.is_some() || !files.is_empty() {
         None
     } else {
         match instance::start(if tray_only { "tray" } else { "capture" }, wait) {
@@ -124,6 +154,8 @@ fn main() {
     }
     let mut app = App {
         s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, paused: false,
+        menu_update: None, updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
+        updated: args.iter().any(|a| a == "--updated"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
     let _ = event_loop.run_app(&mut app);
@@ -136,8 +168,10 @@ impl App {
         let shot = MenuItem::new(t("Сделать снимок"), true, None);
         let history = MenuItem::new(t("История загрузок"), true, None);
         let settings = MenuItem::new(t("Настройки"), true, None);
+        let update = MenuItem::new(format!("{}   ({})", t("Проверить обновления"), if updater::is_dev() { "dev" } else { updater::version() }), true, None);
         let quit = MenuItem::new(t("Выход"), true, None);
-        let _ = menu.append_items(&[&shot, &PredefinedMenuItem::separator(), &history, &settings, &PredefinedMenuItem::separator(), &quit]);
+        let _ = menu.append_items(&[&shot, &PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
+        self.menu_update = Some(update.id().clone());
         self.menu_shot = Some(shot.id().clone());
         self.menu_history = Some(history.id().clone());
         self.menu_settings = Some(settings.id().clone());
@@ -146,6 +180,24 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) {
+        if !self.files.is_empty() {
+            for path in std::mem::take(&mut self.files) {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|d| image::load_from_memory(&d).map(|i| (d, i.to_rgba8())).map_err(|e| e.to_string())) {
+                    Ok((data, img)) => self.upload(el, data, name, img),
+                    Err(e) => {
+                        self.toast(el, &t("Не получилось загрузить"), &format!("{name}: {e}"), None, Click::None, true, 10);
+                    }
+                }
+            }
+            self.files_mode = true;
+            return;
+        }
+        updater::cleanup();
+        if self.updated {
+            let page = format!("https://github.com/{}/releases/tag/v{}", updater::repo(), updater::version());
+            self.toast(el, &f("Кадр обновлён до {0}", &[updater::version()]), &t("Щёлкни, чтобы посмотреть, что нового."), None, Click::Open(page), false, 10);
+        }
         // tray icon and menu
         let menu = self.menu();
         let icon = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok().map(|i| i.to_rgba8())
@@ -195,6 +247,95 @@ impl App {
         if self.hotkey_busy {
             let text = f("Сочетание {0} занято другой программой. Выбери другое в настройках.", &[&hotkey_text(&self.s)]);
             self.toast(el, &t("Кадр"), &text, None, Click::None, true, 12);
+        }
+    }
+
+    /// A capture, an upload or the settings window is open: an update must wait.
+    fn busy(&mut self) -> bool {
+        let window = self.window.as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false);
+        self.overlay.is_some() || self.uploads > 0 || window || self.paused
+    }
+
+    /// Asks GitHub for the newest release on a thread; manual = from the menu (also says when there is nothing new).
+    fn check_updates(&mut self, el: &ActiveEventLoop, manual: bool) {
+        if self.updating || (!manual && (!self.s.auto_update() || updater::is_dev())) {
+            return;
+        }
+        if updater::is_dev() {
+            self.toast(el, &t("Проверить обновления"), &t("Это сборка для разработки — обновления выключены."), None, Click::None, false, 6);
+            return;
+        }
+        let Some(kind) = updater::kind() else {
+            if manual {
+                let page = format!("https://github.com/{}/releases", updater::repo());
+                self.toast(el, &t("Не удалось обновить"), &page, None, Click::Open(page.clone()), true, 10);
+            }
+            return;
+        };
+        self.updating = true;
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            let msg = match updater::latest(kind) {
+                Err(e) => Upd::Error(manual, e),
+                Ok(r) if updater::compare(&r.version, updater::version()) != std::cmp::Ordering::Greater => Upd::Current(manual),
+                Ok(r) if kind.needs_password() => Upd::Ask(r),
+                Ok(r) => match updater::download(&r) {
+                    Ok(path) => Upd::Ready(r, path, manual),
+                    Err(e) => Upd::Error(manual, e),
+                },
+            };
+            let _ = p.send_event(UserEvent::Update(msg));
+        });
+    }
+
+    fn update_event(&mut self, el: &ActiveEventLoop, m: Upd) {
+        match m {
+            Upd::Current(manual) => {
+                self.updating = false;
+                if manual {
+                    self.toast(el, &t("Проверить обновления"), &f("У тебя последняя версия ({0}).", &[updater::version()]), None, Click::None, false, 6);
+                }
+            }
+            Upd::Error(manual, e) => {
+                self.updating = false;
+                if manual {
+                    self.toast(el, &t("Не удалось проверить обновления"), &e, None, Click::None, true, 10);
+                }
+            }
+            Upd::Ask(r) => {
+                self.updating = false;
+                let title = f("Есть обновление {0}", &[&r.version]);
+                self.toast(el, &title, &t("Щёлкни, чтобы установить (система спросит пароль)."), None, Click::Command("update-install".into()), false, 30);
+                self.pending = None;
+                self.asked = Some(r);
+            }
+            Upd::Ready(r, path, manual) => {
+                self.pending = Some((r, path, manual));
+                self.install_when_idle(el);
+            }
+            Upd::Installed => self.quit_at = Some(Instant::now() + std::time::Duration::from_millis(500)),
+            Upd::Failed(e) => {
+                self.updating = false;
+                self.toast(el, &t("Не удалось обновить"), &e, None, Click::None, true, 12);
+            }
+        }
+    }
+
+    /// Installs a downloaded update unless Kadr is busy (then about_to_wait tries again every 30 s).
+    fn install_when_idle(&mut self, el: &ActiveEventLoop) {
+        if self.pending.is_none() || self.busy() {
+            return;
+        }
+        let (r, path, manual) = self.pending.take().unwrap();
+        if self.s.show_notifications || manual {
+            self.toast(el, &f("Обновляю Кадр до {0}…", &[&r.version]), "", None, Click::None, false, 5);
+        }
+        match updater::install(&r, &path) {
+            Ok(()) => self.quit_at = Some(Instant::now() + std::time::Duration::from_millis(1200)),
+            Err(e) => {
+                self.updating = false;
+                self.toast(el, &t("Не удалось обновить"), &e, None, Click::None, true, 12);
+            }
         }
     }
 
@@ -288,9 +429,18 @@ impl App {
                 }
             }
             _ => {
-                let dest = self.s.default_dest();
                 let name = shot_name(&self.s);
                 let data = encode(&img, &self.s);
+                self.upload(el, data, name, img);
+            }
+        }
+    }
+
+    /// Uploads to the default destination on a thread, with a notice that turns into the link.
+    fn upload(&mut self, el: &ActiveEventLoop, data: Vec<u8>, name: String, img: image::RgbaImage) {
+        {
+            {
+                let dest = self.s.default_dest();
                 let id = self.next_toast;
                 self.next_toast += 1;
                 let slot = self.toasts.len();
@@ -299,6 +449,7 @@ impl App {
                 }
                 let s = self.s.clone();
                 let p = self.proxy.clone();
+                self.uploads += 1;
                 std::thread::spawn(move || {
                     let result = upload::upload(&s, &dest, &data, &name).map(|d| (d.url, d.delete_url));
                     if let Ok((url, del)) = &result {
@@ -354,11 +505,15 @@ impl ApplicationHandler<UserEvent> for App {
                     self.open_window("settings");
                 } else if Some(&id) == self.menu_history.as_ref() {
                     self.open_window("history");
+                } else if Some(&id) == self.menu_update.as_ref() {
+                    self.check_updates(el, true);
                 } else if Some(&id) == self.menu_quit.as_ref() {
                     el.exit();
                 }
             }
+            UserEvent::Update(m) => self.update_event(el, m),
             UserEvent::Uploaded { toast, dest, result } => {
+                self.uploads = self.uploads.saturating_sub(1);
                 let pos = self.toasts.iter().position(|x| x.id == toast);
                 match result {
                     Ok((url, _del)) => {
@@ -401,9 +556,22 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
-        if let Some(tst) = self.toasts.iter_mut().find(|x| x.id() == id) {
-            tst.event(ev);
+        let cmd = self.toasts.iter_mut().find(|x| x.id() == id).and_then(|tst| tst.event(ev));
+        if cmd.as_deref() == Some("update-install") {
+            // .deb / .rpm: download and install with the system's password dialog
+            if let Some(r) = self.asked.take() {
+                self.updating = true;
+                let p = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let msg = match updater::download(&r).and_then(|path| updater::install(&r, &path)) {
+                        Ok(()) => Upd::Installed,
+                        Err(e) => Upd::Failed(e),
+                    };
+                    let _ = p.send_event(UserEvent::Update(msg));
+                });
+            }
         }
+        let _ = el;
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -427,17 +595,42 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let now = Instant::now();
+        if self.quit_at.map(|q| now >= q).unwrap_or(false) {
+            el.exit();
+            return;
+        }
+        // uploading files from the command line: done when the last notice has gone
+        if self.files_mode {
+            if self.uploads == 0 && self.toasts.iter().all(|x| x.closed || now >= x.until) {
+                el.exit();
+                return;
+            }
+        } else if now >= self.next_check {
+            self.next_check = now + std::time::Duration::from_secs(6 * 3600);
+            self.check_updates(el, false);
+        }
+        if self.pending.is_some() && now >= self.next_try {
+            self.next_try = now + std::time::Duration::from_secs(30);
+            self.install_when_idle(el);
+        }
         for tst in self.toasts.iter_mut() {
             if !tst.closed && now >= tst.until {
                 tst.close();
             }
         }
         self.toasts.retain(|x| !x.closed);
-        match self.toasts.iter().map(|x| x.until).min() {
-            Some(next) => el.set_control_flow(ControlFlow::WaitUntil(next)),
-            None if self.paused => el.set_control_flow(ControlFlow::WaitUntil(now + std::time::Duration::from_secs(1))),
-            None => el.set_control_flow(ControlFlow::Wait),
+        // wake for the next notice to close, the update check, a waiting install, or the paused hotkey
+        let mut next = self.toasts.iter().map(|x| x.until).min().unwrap_or(self.next_check).min(self.next_check);
+        if self.pending.is_some() {
+            next = next.min(self.next_try);
         }
+        if self.paused {
+            next = next.min(now + std::time::Duration::from_secs(1));
+        }
+        if let Some(q) = self.quit_at {
+            next = next.min(q);
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(next));
     }
 }
 
