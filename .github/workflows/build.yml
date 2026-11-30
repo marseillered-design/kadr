@@ -191,13 +191,21 @@ jobs:
           sudo apt-get install -y pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdbus-1-dev             libssl-dev libxrandr-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl1-mesa-dev libclang-dev clang
       - name: Build (release)
         shell: bash
-        run: cargo build --release --locked || cargo build --release
+        run: |
+          # compiler errors also become an annotation: readable without a GitHub sign-in
+          cargo build --release --locked 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=Rust build::$(grep -E '^(error|warning: unused)' -A10 build.log | head -c 3000 | tr '\r\n' '  ' | sed 's/%/%25/g')"
+          fi
+          exit $code
       - name: Upload check (the app icon to Catbox, through the system's TLS)
         shell: bash
         run: |
           out="$(./target/release/${{ matrix.exe }} --upload-test ../icons/kadr-64.png Catbox)"
           echo "$out"
-          case "$out" in URL=https://*) ;; *) echo "::error title=Rust upload check::$out"; exit 1 ;; esac
+          # a link, or any answer from Catbox (it refuses GitHub's machines with 412): TLS and networking work
+          case "$out" in URL=https://*|*"Catbox: "*" 4"*) ;; *) echo "::error title=Rust upload check::$out"; exit 1 ;; esac
       - name: Size
         shell: bash
         run: ls -la target/release/${{ matrix.exe }}
