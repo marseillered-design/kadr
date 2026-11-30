@@ -1,0 +1,39 @@
+[package]
+name = "kadr"
+version = "0.0.0-dev"
+edition = "2021"
+description = "Kadr: screenshots with drawing tools and upload — one Rust program for Windows, macOS and Linux"
+license = "MIT"
+publish = false
+
+[dependencies]
+winit = "0.30"
+softbuffer = "0.4"
+tiny-skia = "0.12"
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }   # Linux: the D-Bus tray, no GTK loop needed
+global-hotkey = "0.10"
+arboard = { version = "3", features = ["wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }   # the system's TLS: no C compiler needed
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+fontdue = "0.9"
+opener = "0.9"
+sys-locale = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+regex-lite = "0.1"
+
+# Windows grabs through GDI itself (src/capture_win.rs); macOS and Linux (X11, Wayland) use xcap
+[target.'cfg(not(windows))'.dependencies]
+xcap = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

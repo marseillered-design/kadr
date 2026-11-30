@@ -9,3 +9,4 @@ qt/*.AppImage
 qt/*.dmg
 __pycache__/
 *.pyc
+rust/target/
