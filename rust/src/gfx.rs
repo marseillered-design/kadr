@@ -86,31 +86,37 @@ pub struct Font {
     font: fontdue::Font,
 }
 
-/// A system font that has Latin and Cyrillic (Segoe UI, Helvetica/Arial, DejaVu/Noto), found once.
+/// The system font files to try, best first: ones with Latin and Cyrillic (Segoe UI, Arial/Helvetica, DejaVu/Noto).
+pub fn font_candidates() -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    if cfg!(windows) {
+        let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        candidates.push(format!("{win}\\Fonts\\segoeui.ttf"));
+        candidates.push(format!("{win}\\Fonts\\arial.ttf"));
+    } else if cfg!(target_os = "macos") {
+        for p in ["/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Helvetica.ttc"] {
+            candidates.push(p.into());
+        }
+    } else {
+        if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans:lang=ru"]).output() {
+            candidates.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        }
+        for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                  "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                  "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"] {
+            candidates.push(p.into());
+        }
+    }
+    candidates.retain(|p| !p.is_empty());
+    candidates
+}
+
+/// A system font that has Latin and Cyrillic, found once.
 pub fn ui_font() -> &'static Font {
     static F: OnceLock<Font> = OnceLock::new();
     F.get_or_init(|| {
-        let mut candidates: Vec<String> = Vec::new();
-        if cfg!(windows) {
-            let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-            candidates.push(format!("{win}\\Fonts\\segoeui.ttf"));
-            candidates.push(format!("{win}\\Fonts\\arial.ttf"));
-        } else if cfg!(target_os = "macos") {
-            for p in ["/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Helvetica.ttc"] {
-                candidates.push(p.into());
-            }
-        } else {
-            if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", "sans:lang=ru"]).output() {
-                candidates.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
-            }
-            for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                      "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                      "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"] {
-                candidates.push(p.into());
-            }
-        }
-        for path in candidates.iter().filter(|p| !p.is_empty()) {
-            if let Ok(bytes) = std::fs::read(path) {
+        for path in font_candidates() {
+            if let Ok(bytes) = std::fs::read(&path) {
                 if let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) {
                     return Font { font };
                 }

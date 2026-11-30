@@ -179,17 +179,17 @@ jobs:
           - { os: windows-latest, name: Windows, exe: kadr.exe }
           - { os: macos-15, name: macOS-AppleSilicon, exe: kadr }
           - { os: macos-15-intel, name: macOS-Intel, exe: kadr }
-          # 24.04: xcap's PipeWire bindings need PipeWire 1.x headers (22.04 has 0.3); stage 2 drops xcap on Linux
-          - { os: ubuntu-24.04, name: Linux, exe: kadr }
+          # 22.04: an older glibc, so the program runs on more distributions (Linux capture is pure Rust now)
+          - { os: ubuntu-22.04, name: Linux, exe: kadr }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: rust } }
     steps:
       - uses: actions/checkout@v4
-      - name: Libraries for windows, tray, clipboard, screen capture and TLS (Linux)
+      - name: Libraries for TLS and Wayland, and a virtual screen for the capture check (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdbus-1-dev             libssl-dev libxrandr-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl1-mesa-dev libclang-dev clang
+          sudo apt-get install -y pkg-config libssl-dev libwayland-dev libxkbcommon-dev xvfb x11-apps
       - name: Build (release)
         shell: bash
         run: |
@@ -208,6 +208,12 @@ jobs:
           echo "$out"
           # a link, or any answer from Catbox (it refuses GitHub's machines with 412): TLS and networking work
           case "$out" in URL=https://*|*"Catbox: "*" 4"*) ;; *) echo "::error title=Rust upload check::$out"; exit 1 ;; esac
+      - name: Screen capture check (Linux, X11 on a virtual screen with a window on it)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'xclock -geometry 300x300+100+100 & sleep 2; ./target/release/kadr --capture-test shot.png' | tee capture.log
+          grep -q "^SHOTS=1 FIRST=1280x800" capture.log || { echo "::error title=Rust capture check::$(cat capture.log)"; exit 1; }
       - name: Size
         shell: bash
         run: ls -la target/release/${{ matrix.exe }}

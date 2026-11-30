@@ -139,6 +139,12 @@ impl Overlay {
                 use winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_skip_taskbar(true);
             }
+            // Wayland places windows itself: ask for full screen on the right monitor instead
+            #[cfg(target_os = "linux")]
+            if crate::capture_linux::wayland() {
+                let mon = el.available_monitors().find(|m| m.position() == PhysicalPosition::new(s.x, s.y));
+                attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(mon)));
+            }
             let window = Rc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
             let context = softbuffer::Context::new(window.clone()).map_err(|e| e.to_string())?;
             let surface = softbuffer::Surface::new(&context, window.clone()).map_err(|e| e.to_string())?;

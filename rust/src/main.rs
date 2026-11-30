@@ -3,15 +3,20 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod capture;
+#[cfg(target_os = "linux")]
+mod capture_linux;
 #[cfg(windows)]
 mod capture_win;
 mod gfx;
+mod history;
 mod i18n;
 mod instance;
 mod overlay;
 mod settings;
 mod shapes;
+mod system;
 mod toast;
+mod ui;
 mod upload;
 
 use std::time::Instant;
@@ -46,9 +51,15 @@ struct App {
     tray: Option<TrayIcon>,
     menu_shot: Option<MenuId>,
     menu_settings: Option<MenuId>,
+    menu_history: Option<MenuId>,
+    /// The settings or history window (its own process), so a second click does not open another.
+    window: Option<std::process::Child>,
     menu_quit: Option<MenuId>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_busy: bool,
+    registered: Option<HotKey>,
+    /// The settings window asked to stop the hotkey; it comes back when that window closes.
+    paused: bool,
     overlay: Option<Overlay>,
     toasts: Vec<Toast>,
     next_toast: u64,
@@ -68,6 +79,25 @@ fn main() {
             Ok(d) => println!("URL={}", d.url),
             Err(e) => println!("ERROR={e}"),
         }
+        return;
+    }
+    // build check: --capture-test file.png grabs the screens, saves the first one and counts the windows
+    if args.len() >= 3 && args[1] == "--capture-test" {
+        match capture::grab_all() {
+            Ok(shots) => {
+                let s = &shots[0];
+                let img = image::RgbaImage::from_raw(s.w, s.h, s.image.data().to_vec()).expect("size");
+                let _ = img.save(&args[2]);
+                let dark = s.image.data().chunks_exact(4).filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 == 0).count();
+                println!("SHOTS={} FIRST={}x{} at {},{} scale {} BLACK={}% WINDOWS={}", shots.len(), s.w, s.h, s.x, s.y, s.scale,
+                         dark * 100 / (s.w * s.h).max(1) as usize, capture::windows().len());
+            }
+            Err(e) => println!("ERROR={e}"),
+        }
+        return;
+    }
+    if let Some(w) = args.iter().find_map(|a| a.strip_prefix("--").filter(|w| *w == "settings" || *w == "history")) {
+        ui::run(w);
         return;
     }
     let selftest = std::env::var("KADR_SELFTEST").ok();
@@ -93,23 +123,31 @@ fn main() {
         });
     }
     let mut app = App {
-        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_quit: None, hotkeys: None, hotkey_busy: false,
+        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, paused: false,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
     let _ = event_loop.run_app(&mut app);
 }
 
 impl App {
-    fn start(&mut self, el: &ActiveEventLoop) {
-        // tray icon and menu
+    /// The tray menu in the current language.
+    fn menu(&mut self) -> Menu {
         let menu = Menu::new();
         let shot = MenuItem::new(t("Сделать снимок"), true, None);
+        let history = MenuItem::new(t("История загрузок"), true, None);
         let settings = MenuItem::new(t("Настройки"), true, None);
         let quit = MenuItem::new(t("Выход"), true, None);
-        let _ = menu.append_items(&[&shot, &PredefinedMenuItem::separator(), &settings, &PredefinedMenuItem::separator(), &quit]);
+        let _ = menu.append_items(&[&shot, &PredefinedMenuItem::separator(), &history, &settings, &PredefinedMenuItem::separator(), &quit]);
         self.menu_shot = Some(shot.id().clone());
+        self.menu_history = Some(history.id().clone());
         self.menu_settings = Some(settings.id().clone());
         self.menu_quit = Some(quit.id().clone());
+        menu
+    }
+
+    fn start(&mut self, el: &ActiveEventLoop) {
+        // tray icon and menu
+        let menu = self.menu();
         let icon = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok().map(|i| i.to_rgba8())
             .and_then(|i| tray_icon::Icon::from_rgba(i.as_raw().clone(), i.width(), i.height()).ok());
         let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(t("Кадр")).with_menu_on_left_click(false);
@@ -130,23 +168,51 @@ impl App {
         })));
 
         // the screenshot hotkey
-        if self.s.hook_print_screen {
-            if let Ok(m) = GlobalHotKeyManager::new() {
-                if let Some(hk) = hotkey(&self.s) {
-                    self.hotkey_busy = m.register(hk).is_err();
-                }
-                self.hotkeys = Some(m);
+        let p = self.proxy.clone();
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.state == HotKeyState::Pressed {
+                let _ = p.send_event(UserEvent::Hotkey);
             }
-            let p = self.proxy.clone();
-            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-                if e.state == HotKeyState::Pressed {
-                    let _ = p.send_event(UserEvent::Hotkey);
+        }));
+        self.register_hotkey(el);
+    }
+
+    /// (Re)registers the screenshot hotkey from settings; tells when another program holds it.
+    fn register_hotkey(&mut self, el: &ActiveEventLoop) {
+        self.unregister_hotkey();
+        self.hotkey_busy = false;
+        if self.s.hook_print_screen {
+            if self.hotkeys.is_none() {
+                self.hotkeys = GlobalHotKeyManager::new().ok();
+            }
+            if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), hotkey(&self.s)) {
+                self.hotkey_busy = m.register(hk).is_err();
+                if !self.hotkey_busy {
+                    self.registered = Some(hk);
                 }
-            }));
+            }
         }
         if self.hotkey_busy {
             let text = f("Сочетание {0} занято другой программой. Выбери другое в настройках.", &[&hotkey_text(&self.s)]);
             self.toast(el, &t("Кадр"), &text, None, Click::None, true, 12);
+        }
+    }
+
+    fn unregister_hotkey(&mut self) {
+        if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), self.registered.take()) {
+            let _ = m.unregister(hk);
+        }
+    }
+
+    /// Opens the settings or history window, unless one is open already.
+    fn open_window(&mut self, which: &str) {
+        if let Some(c) = self.window.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                return;
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            self.window = std::process::Command::new(exe).arg(format!("--{which}")).spawn().ok();
         }
     }
 
@@ -161,6 +227,14 @@ impl App {
                 self.toast(el, &t("Не удалось снять экран"), &e, None, Click::None, true, 8);
                 return;
             }
+        };
+        // Wayland: the portal gives one picture of the whole desktop; cut it per monitor
+        #[cfg(target_os = "linux")]
+        let shots = if capture_linux::wayland() {
+            let mons: Vec<(i32, i32, u32, u32, f32)> = el.available_monitors().map(|m| (m.position().x, m.position().y, m.size().width, m.size().height, m.scale_factor() as f32)).collect();
+            capture_linux::split(shots, &mons)
+        } else {
+            shots
         };
         let grabbed = started.elapsed();
         let wins = capture::windows();
@@ -227,6 +301,9 @@ impl App {
                 let p = self.proxy.clone();
                 std::thread::spawn(move || {
                     let result = upload::upload(&s, &dest, &data, &name).map(|d| (d.url, d.delete_url));
+                    if let Ok((url, del)) = &result {
+                        history::add(&dest, url, del.clone(), Some(&img));
+                    }
                     let _ = p.send_event(UserEvent::Uploaded { toast: id, dest, result });
                 });
             }
@@ -249,17 +326,34 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
             UserEvent::Hotkey | UserEvent::TrayClick => self.capture(el),
-            UserEvent::Remote(cmd) => {
-                if cmd == "capture" {
-                    self.capture(el);
+            UserEvent::Remote(cmd) => match cmd.as_str() {
+                "capture" => self.capture(el),
+                // the settings window is open: the hotkey is being changed there
+                "pause" => {
+                    self.unregister_hotkey();
+                    self.paused = true;
                 }
-            }
+                // settings were saved (or the window closed): read them again
+                "reload" => {
+                    self.paused = false;
+                    self.s = Settings::load();
+                    i18n::set_language(&self.s.language);
+                    let menu = self.menu();
+                    if let Some(tr) = self.tray.as_ref() {
+                        tr.set_menu(Some(Box::new(menu)));
+                        let _ = tr.set_tooltip(Some(t("Кадр")));
+                    }
+                    self.register_hotkey(el);
+                }
+                _ => {}
+            },
             UserEvent::Menu(id) => {
                 if Some(&id) == self.menu_shot.as_ref() {
                     self.capture(el);
                 } else if Some(&id) == self.menu_settings.as_ref() {
-                    self.s.save();
-                    let _ = opener::open(Settings::path());
+                    self.open_window("settings");
+                } else if Some(&id) == self.menu_history.as_ref() {
+                    self.open_window("history");
                 } else if Some(&id) == self.menu_quit.as_ref() {
                     el.exit();
                 }
@@ -321,6 +415,17 @@ impl ApplicationHandler<UserEvent> for App {
             el.exit();
             return;
         }
+        // the settings window went away without saying so (closed by force): the hotkey comes back
+        if self.paused {
+            let gone = match self.window.as_mut() {
+                Some(c) => !matches!(c.try_wait(), Ok(None)),
+                None => true,
+            };
+            if gone {
+                self.paused = false;
+                self.register_hotkey(el);
+            }
+        }
         let now = Instant::now();
         for tst in self.toasts.iter_mut() {
             if !tst.closed && now >= tst.until {
@@ -330,6 +435,7 @@ impl ApplicationHandler<UserEvent> for App {
         self.toasts.retain(|x| !x.closed);
         match self.toasts.iter().map(|x| x.until).min() {
             Some(next) => el.set_control_flow(ControlFlow::WaitUntil(next)),
+            None if self.paused => el.set_control_flow(ControlFlow::WaitUntil(now + std::time::Duration::from_secs(1))),
             None => el.set_control_flow(ControlFlow::Wait),
         }
     }

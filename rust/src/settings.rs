@@ -171,6 +171,55 @@ impl Settings {
         self.extra.insert("PenSize".into(), Value::from(size));
     }
 
+    /// Stores a hotkey like "Ctrl+Shift+A" in the form this file already uses (the C# version reads only its
+    /// Keys number, so on Windows it stays a number).
+    pub fn set_hotkey(&mut self, text: &str) {
+        if !matches!(self.hotkey, Value::Number(_)) {
+            self.hotkey = Value::String(text.to_string());
+            return;
+        }
+        let mut parts: Vec<&str> = text.split('+').map(|p| p.trim()).collect();
+        let key = parts.pop().unwrap_or("PgUp");
+        let has = |n: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(n));
+        let code: i64 = match key.to_lowercase().as_str() {
+            "pgup" => 0x21,
+            "pgdown" => 0x22,
+            "end" => 0x23,
+            "home" => 0x24,
+            "print" => 0x2C,
+            "ins" => 0x2D,
+            "pause" => 0x13,
+            "scrolllock" => 0x91,
+            k if k.len() > 1 && k.starts_with('f') => 0x6F + k[1..].parse::<i64>().unwrap_or(1),
+            k if k.len() == 1 => k.to_ascii_uppercase().chars().next().unwrap_or('A') as i64,
+            _ => 0x21,
+        };
+        let mut v = code;
+        if has("Shift") {
+            v |= 0x10000;
+        }
+        if has("Ctrl") {
+            v |= 0x20000;
+        }
+        if has("Alt") {
+            v |= 0x40000;
+        }
+        self.hotkey = Value::from(v);
+    }
+
+    /// The hotkey as text, e.g. "Shift+PgUp".
+    pub fn hotkey_text(&self) -> String {
+        let (ctrl, alt, shift, meta, key) = self.hotkey_parts();
+        let mut parts: Vec<String> = Vec::new();
+        for (on, n) in [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (meta, "Meta")] {
+            if on {
+                parts.push(n.into());
+            }
+        }
+        parts.push(key);
+        parts.join("+")
+    }
+
     /// (modifiers, key) of the screenshot hotkey, from either stored form.
     pub fn hotkey_parts(&self) -> (bool, bool, bool, bool, String) {
         match &self.hotkey {
@@ -182,6 +231,8 @@ impl Settings {
                     0x21 => "PgUp".to_string(),
                     0x22 => "PgDown".into(),
                     0x2C => "Print".into(),
+                    0x23 => "End".into(),
+                    0x24 => "Home".into(),
                     0x2D => "Ins".into(),
                     0x13 => "Pause".into(),
                     0x91 => "ScrollLock".into(),

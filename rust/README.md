@@ -8,17 +8,23 @@ the selection overlay (dimming, grips, window under the cursor, magnifier, actio
 (PNG/JPG), upload (Catbox, ImgBB, Imgur, your own ShareX-style services), notices, the 7 languages of
 `qt/kadr/lang.json`, the same settings.json as the other versions.
 
-Next: drawing tools, settings window, history, single instance, own X11/Wayland capture on Linux (xcap needs
-PipeWire 1.x, so the Linux build needs Ubuntu 24.04 or newer for now), installers, self-update, video.
+Stage 2 (done): drawing tools beside the selection (pen, line, arrow, rectangle, oval, highlighter, text, numbered
+steps, pixelate, blur; colour palette, size with the mouse wheel, Ctrl+Z, tool letters P L A R E M T N B U), one
+copy at a time (a second launch asks the running one for a screenshot), the settings and upload history windows
+(egui, their own process: `kadr --settings`, `kadr --history`; same history.json as the other versions), start
+with the system, and Linux capture in pure Rust: X11 directly, Wayland through the desktop's screenshot portal.
+
+Next: installers, self-update, video, then the releases switch to this version.
 
 ## Build
 
-    cargo build --release        # target/release/kadr(.exe), about 2.6 MB on Windows
+    cargo build --release        # target/release/kadr(.exe), about 7.5 MB on Windows
 
 Windows with the GNU toolchain (no Visual Studio): put MSYS2's `mingw-w64-x86_64-binutils` on PATH and pass its
 dlltool, e.g. `RUSTFLAGS="-C dlltool=C:\path\to\dlltool.exe"`; the trimmed one in rustup lacks an assembler and
 programs built with it crash at start. GitHub builds use MSVC and need nothing extra.
 
-Linux needs: pkg-config, libxcb, libxkbcommon, libwayland, libdbus, libssl, libpipewire (see the workflow).
+Linux needs: pkg-config, libssl, libwayland, libxkbcommon (see the workflow). Builds on Ubuntu 22.04 run on newer systems too.
 
-Checks: `kadr --upload-test file.png Catbox` prints the link; `KADR_SELFTEST=dir` opens the overlay once and exits.
+Checks: `kadr --upload-test file.png Catbox` prints the link; `kadr --capture-test shot.png` grabs the screens and
+saves the first; `KADR_SELFTEST=dir` opens the overlay once and exits.

@@ -1,0 +1,38 @@
+{
+"Сочетание {0} занято другой программой. Выбери другое в настройках.": [
+"Сочетание {0} занято другой программой. Выбери другое в настройках.",
+"Поєднання {0} зайняте іншою програмою. Обери інше в налаштуваннях.",
+"{0} is already used by another app. Pick a different shortcut in Settings.",
+"{0} wird schon von einem anderen Programm benutzt. Wähle in den Einstellungen ein anderes Kürzel.",
+"{0} est déjà utilisé par une autre application. Choisissez un autre raccourci dans les paramètres.",
+"{0} ya lo usa otra aplicación. Elige otro atajo en Ajustes.",
+"{0} è già usata da un’altra app. Scegli un’altra scorciatoia nelle Impostazioni."
+],
+"Запускать Кадр вместе с системой": [
+"Запускать Кадр вместе с системой",
+"Запускати Кадр разом із системою",
+"Start Kadr when I log in",
+"Kadr bei der Anmeldung starten",
+"Lancer Kadr à l’ouverture de session",
+"Iniciar Kadr al iniciar sesión",
+"Avvia Kadr all’accesso"
+],
+"Нажми": [
+"Нажми",
+"Натисни",
+"Press keys",
+"Tasten drücken",
+"Appuie sur les touches",
+"Pulsa las teclas",
+"Premi i tasti"
+],
+"Загрузок пока нет": [
+"Загрузок пока нет",
+"Завантажень поки немає",
+"No uploads yet",
+"Noch keine Uploads",
+"Aucun envoi pour l’instant",
+"Aún no hay subidas",
+"Ancora nessun caricamento"
+]
+}

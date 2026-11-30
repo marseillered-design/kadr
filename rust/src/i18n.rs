@@ -8,7 +8,13 @@ const CODES: [&str; 7] = ["ru", "uk", "en", "de", "fr", "es", "it"];
 
 fn table() -> &'static HashMap<String, Vec<String>> {
     static T: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
-    T.get_or_init(|| serde_json::from_str(include_str!("../../qt/kadr/lang.json")).unwrap_or_default())
+    T.get_or_init(|| {
+        let mut m: HashMap<String, Vec<String>> = serde_json::from_str(include_str!("../../qt/kadr/lang.json")).unwrap_or_default();
+        // texts only the Qt and Rust versions have
+        let extra: HashMap<String, Vec<String>> = serde_json::from_str(include_str!("../lang-extra.json")).unwrap_or_default();
+        m.extend(extra);
+        m
+    })
 }
 
 static INDEX: RwLock<usize> = RwLock::new(2);
@@ -36,4 +42,15 @@ pub fn f(key: &str, args: &[&str]) -> String {
         s = s.replace(&format!("{{{n}}}"), a);
     }
     s
+}
+
+pub const NAMES: [&str; 7] = ["Русский", "Українська", "English", "Deutsch", "Français", "Español", "Italiano"];
+
+pub fn codes() -> &'static [&'static str] {
+    &CODES
+}
+
+/// The language in use now (an index into NAMES).
+pub fn index() -> usize {
+    *INDEX.read().unwrap()
 }

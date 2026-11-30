@@ -1,5 +1,5 @@
-//! Frozen pictures of every monitor (xcap: Windows, macOS, Linux X11 and Wayland) and the windows on them,
-//! for "click a window to take exactly it".
+//! Frozen pictures of every monitor and the windows on them, for "click a window to take exactly it".
+//! Windows: GDI (capture_win.rs). Linux: X11 or the Wayland portal (capture_linux.rs). macOS: xcap.
 
 use tiny_skia::Pixmap;
 
@@ -25,7 +25,10 @@ pub struct WinRect {
 #[cfg(windows)]
 pub use crate::capture_win::{grab_all, windows};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use crate::capture_linux::{grab_all, windows};
+
+#[cfg(target_os = "macos")]
 pub fn grab_all() -> Result<Vec<Shot>, String> {
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let mut shots = Vec::new();
@@ -56,7 +59,7 @@ pub fn grab_all() -> Result<Vec<Shot>, String> {
 }
 
 /// Visible windows, front to back, in screen pixels (Kadr's own overlay is not open yet when this runs).
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub fn windows() -> Vec<WinRect> {
     let mut list: Vec<(i32, WinRect)> = Vec::new();
     if let Ok(all) = xcap::Window::all() {
