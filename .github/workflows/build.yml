@@ -179,7 +179,8 @@ jobs:
           - { os: windows-latest, name: Windows, exe: kadr.exe }
           - { os: macos-15, name: macOS-AppleSilicon, exe: kadr }
           - { os: macos-15-intel, name: macOS-Intel, exe: kadr }
-          - { os: ubuntu-22.04, name: Linux, exe: kadr }
+          # 24.04: xcap's PipeWire bindings need PipeWire 1.x headers (22.04 has 0.3); stage 2 drops xcap on Linux
+          - { os: ubuntu-24.04, name: Linux, exe: kadr }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: rust } }
     steps:

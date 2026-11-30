@@ -8,7 +8,8 @@ the selection overlay (dimming, grips, window under the cursor, magnifier, actio
 (PNG/JPG), upload (Catbox, ImgBB, Imgur, your own ShareX-style services), notices, the 7 languages of
 `qt/kadr/lang.json`, the same settings.json as the other versions.
 
-Next: drawing tools, settings window, history, single instance, installers, self-update, video.
+Next: drawing tools, settings window, history, single instance, own X11/Wayland capture on Linux (xcap needs
+PipeWire 1.x, so the Linux build needs Ubuntu 24.04 or newer for now), installers, self-update, video.
 
 ## Build
 
