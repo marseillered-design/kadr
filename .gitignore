@@ -1,6 +1,12 @@
 Kadr.exe
 *.pdb
-build/
+qt/.venv/
+qt/build/
+qt/dist/
+qt/AppDir/
+qt/selftest*/
+qt/*.AppImage
+qt/*.dmg
 __pycache__/
 *.pyc
 rust/target/

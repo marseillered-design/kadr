@@ -1,7 +1,8 @@
 # Kadr — the code
 
-One Rust program for Windows, macOS and Linux (since 2.0; versions up to 1.4 were C# for Windows and Python + Qt
-for macOS and Linux, and update themselves into this one: same file names, same settings.json and history.json).
+Kadr for Windows since 2.0 (earlier Windows versions were C# and update themselves into this one: same file names,
+same settings.json and history.json). It also builds and runs on macOS and Linux and is checked there on every push,
+but those releases come from the Python + Qt version in `../qt`.
 
 - `src/main.rs` — the tray app: hotkeys, the tray menu, notices, uploads, updates, recording.
 - `src/overlay.rs`, `src/shapes.rs` — the capture window: selection, window snapping, magnifier, drawing tools.
@@ -11,7 +12,8 @@ for macOS and Linux, and update themselves into this one: same file names, same 
   `src/rec_ui.rs` (the frame and the panel, kept out of the video).
 - `src/ui.rs` — the settings and history windows (egui), run as `kadr --settings` / `kadr --history`.
 - `src/upload.rs` (Catbox, ImgBB, Imgur, your own services, proxy), `src/updater.rs` (GitHub Releases, SHA-256),
-  `src/instance.rs` (one copy at a time), `src/settings.rs`, `src/history.rs`, `src/i18n.rs` + `lang.json`.
+  `src/instance.rs` (one copy at a time), `src/settings.rs`, `src/history.rs`, `src/i18n.rs` (texts from
+  `../qt/kadr/lang.json` and `lang-extra.json`).
 - `packaging/` — Kadr.app + .dmg, .deb/.rpm/AppImage; the Windows installer is `../installer/windows/kadr.iss`.
 
 ## Build

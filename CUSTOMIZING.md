@@ -1,28 +1,27 @@
 ## In the code
 
-Kadr is one Rust program for Windows, macOS and Linux, in `rust/`. Build it with `cargo build --release --workspace`
-(see [rust/README.md](rust/README.md) for what each system needs).
+Kadr has two versions with the same features:
 
-| You want to change | Where (`rust/src/`) |
-|---|---|
-| Built-in colours | `settings.rs` → `palette()` |
-| Default hotkeys | `settings.rs` → `Settings::default()` (screenshot), `video_value()` (video) |
-| Tool letters (P, L, A…) | `overlay.rs` → `key()` |
-| How a tool draws / a new tool | `shapes.rs` |
-| Toolbar buttons and icons | `overlay.rs` → `layout()`, `paint()`; icons in `gfx.rs` → `icon()` and `shapes.rs` → `draw_tool_icon()` |
-| Built-in upload services | `upload.rs` |
-| Notices in the corner | `toast.rs` |
-| Settings and history windows | `ui.rs` (egui) |
-| Screen capture | `capture_win.rs`, `capture_linux.rs`, `capture.rs` (macOS) |
-| Screen recording | `video_win.rs`, `video_mac.rs`, `video_linux.rs` + `rust/rec/` (the Linux recorder) |
-| Texts in 7 languages | `rust/lang.json` and `rust/lang-extra.json` (one row per text, keyed by the Russian text) |
-| App icon | `tools/draw_icon.py` draws every size into `icons/` |
+- `rust/` — Windows (Rust). Build with `cargo build --release` in `rust/` (see [rust/README.md](rust/README.md)).
+- `qt/kadr/` — macOS and Linux (Python + Qt, PySide6). Run from source with `python -m kadr` in `qt/`.
+
+| You want to change | Windows (`rust/src/`) | macOS / Linux (`qt/kadr/`) |
+|---|---|---|
+| Built-in colours | `settings.rs` → `palette()` | `overlay.py` → `COLORS` |
+| Default hotkey | `settings.rs` → `Settings::default()` | `settings.py` → `default_hotkey()` |
+| Tool letters (P, L, A…) | `overlay.rs` → `key()` | `overlay.py` → `key()` |
+| How a tool draws / a new tool | `shapes.rs` | `shapes.py` |
+| Toolbar buttons and icons | `overlay.rs` → `layout()`, `paint()`; `gfx.rs` → `icon()` | `overlay.py` → `layout()`, `draw_icon()` |
+| Built-in upload services | `upload.rs` | `uploader.py` |
+| Notices in the corner | `toast.rs` | `toast.py` |
+| Settings and history windows | `ui.rs` | `dialogs.py` |
+| Texts in 7 languages | `qt/kadr/lang.json` (shared; Rust-only texts in `rust/lang-extra.json`) | `lang.json`; Mac/Linux-only texts in `i18n.py` |
+| App icon | `qt/tools/draw_icon.py` draws every size into `icons/` | same |
 
 Checks you can run after a change:
 
-- `kadr --capture-test shot.png` grabs the screens and saves the first;
-- `kadr --record-test out.mp4 3 [x y w h] [sys] [mic]` records three seconds (and on Windows `kadr --video-check out.mp4` decodes it);
-- `kadr --upload-test picture.png Catbox` uploads one file and prints the link.
+- Windows: `kadr --capture-test shot.png`, `kadr --record-test out.mp4 3` and `kadr --video-check out.mp4`, `kadr --upload-test picture.png Catbox`.
+- macOS / Linux: `python -m kadr --render-test out` (pictures) and `python -m kadr --paint-check` (simulates the mouse and makes sure nothing is left behind on screen).
 
 ## Your own installers
 
@@ -34,4 +33,4 @@ Commit the fix and push a new tag, e.g. `git tag -a v2.0.1 -m "…" && git push 
 
 ## Sharing changes back
 
-Improvements are welcome: open an issue or a pull request. Please add the texts for all 7 languages.
+Improvements are welcome: open an issue or a pull request. Please keep both versions in step and add the texts for all 7 languages.

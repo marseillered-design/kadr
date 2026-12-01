@@ -48,8 +48,8 @@ EOF
 codesign --force --deep --sign - "$APP"
 
 # the disk image: "drag Kadr to Applications", same window as the Qt version
-python3 ../tools/dmg_background.py
-BG=../build
+python3 ../qt/tools/dmg_background.py
+BG=../qt/build
 tiffutil -cathidpicheck "$BG/dmg-background.png" "$BG/dmg-background@2x.png" -out target/pkg/dmg-background.tiff
 mkdir -p target/pkg/dmgsrc && cp -R "$APP" target/pkg/dmgsrc/
 DMG="target/pkg/Kadr-macOS-$ARCH.dmg"

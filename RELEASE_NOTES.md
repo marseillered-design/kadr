@@ -1,11 +1,8 @@
 **Kadr** — screenshots and screen recordings for Windows, macOS and Linux, with drawing tools and upload to Catbox, ImgBB or your own service.
 
-**New in 2.0.0: Kadr is now one Rust program for all three systems.** It replaces the C# (Windows) and Python + Qt (macOS, Linux) versions; installed copies update themselves into it and keep their settings and upload history.
+**New in 2.0.1:** macOS and Linux are back on the version they had in 1.4 (Python + Qt); copies that updated to 2.0.0 there switch back by themselves. Windows stays on the new Rust version.
 
-- Starts at once and takes little memory; the macOS and Linux downloads are many times smaller.
-- **Screen recording on macOS and Linux** too (Shift+PageDown). Linux records with the computer's sound and the microphone; macOS with the microphone.
-- On Linux with Wayland and GNOME, Kadr sets its shortcuts in the system settings by itself.
-- Everything from 1.4: the drawing tools, window snapping, upload anywhere, history, proxy, 7 languages, the Windows installer, self-update.
+**New in 2.0.0 (Windows):** Kadr for Windows is a new program written in Rust. It does everything 1.4 did — drawing tools, window snapping, upload anywhere, history, proxy, screen recording, 7 languages — and adds print, choosing where to upload right on the screenshot bar, uploading a picture from disk or the clipboard from the tray, and buttons on the notices (copy the link, show in folder, upload a video). Settings and upload history carry over.
 
 **New in 1.4.3:** lighter screen recording on Windows — the screen comes through the video card (about 20× cheaper than before) and frames that did not change are not encoded again, so recording a quiet screen uses much less CPU.
 

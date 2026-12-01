@@ -15,9 +15,116 @@ env:
   KADR_IMGBB_KEY: ${{ secrets.KADR_IMGBB_KEY }}
 
 jobs:
+  linux:
+    # macOS and Linux releases: the Python + Qt version (qt/)
+    timeout-minutes: 40
+    runs-on: ubuntu-22.04          # older glibc = the packages run on more distributions
+    defaults: { run: { working-directory: qt } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: System libraries Qt needs (bundled into the packages) and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libegl1 libfuse2 fonts-dejavu-core rpm
+          sudo gem install --no-document fpm
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Self-test (draws the overlay, dialogs and notices)
+        run: QT_QPA_PLATFORM=offscreen KADR_LANG=ru python -m kadr --render-test selftest
+      - name: Repaint check (simulated mouse and keys, no stale areas)
+        run: QT_QPA_PLATFORM=offscreen python -m kadr --paint-check
+      - name: Stamp the version (the updater compares it with the newest release)
+        run: python tools/stamp_version.py
+      - run: pyinstaller --noconfirm kadr.spec
+      - name: Self-test of the built program
+        run: QT_QPA_PLATFORM=offscreen KADR_LANG=uk dist/kadr/kadr --render-test selftest-built
+      - name: .deb and .rpm installers
+        run: bash ../installer/linux/build-packages.sh "${VERSION#v}"
+      - name: Check the .deb installs and starts
+        run: |
+          sudo apt-get install -y ./Kadr-Linux-amd64.deb
+          test -x /usr/bin/kadr && test -f /usr/share/applications/kadr.desktop && test -f /usr/share/icons/hicolor/256x256/apps/kadr.png
+          QT_QPA_PLATFORM=offscreen KADR_LANG=en kadr --render-test selftest-installed
+      - name: AppImage (no install, runs from anywhere)
+        run: |
+          mkdir -p AppDir/usr/bin
+          cp -r dist/kadr/* AppDir/usr/bin/
+          cp ../icons/kadr-256.png AppDir/kadr.png
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/kadr" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          cp pkgroot/usr/share/applications/kadr.desktop AppDir/kadr.desktop
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage AppDir Kadr-Linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kadr-Linux
+          path: |
+            qt/Kadr-Linux-amd64.deb
+            qt/Kadr-Linux-x86_64.rpm
+            qt/Kadr-Linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: selftest-linux, path: "qt/selftest*" }
+
+  mac:
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: AppleSilicon }
+          - { os: macos-15-intel, arch: Intel }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: qt } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pyinstaller pillow
+      - name: Self-test (draws the overlay, dialogs and notices)
+        run: QT_QPA_PLATFORM=offscreen KADR_LANG=ru python -m kadr --render-test selftest
+      - name: Repaint check (simulated mouse and keys, no stale areas)
+        run: QT_QPA_PLATFORM=offscreen python -m kadr --paint-check
+      - run: |
+          python tools/stamp_version.py
+          sed -i '' "s/\"CFBundleShortVersionString\": \"1.0.0\"/\"CFBundleShortVersionString\": \"${VERSION#v}\"/" kadr.spec
+          pyinstaller --noconfirm kadr.spec
+      - name: Self-test of the built app
+        run: QT_QPA_PLATFORM=offscreen KADR_LANG=en dist/Kadr.app/Contents/MacOS/Kadr --render-test selftest-built
+      - name: Disk image with "drag to Applications"
+        run: |
+          codesign --force --deep --sign - dist/Kadr.app
+          python tools/dmg_background.py
+          tiffutil -cathidpicheck build/dmg-background.png build/dmg-background@2x.png -out build/dmg-background.tiff
+          mkdir -p dmgsrc && cp -R dist/Kadr.app dmgsrc/
+          DMG="Kadr-macOS-${{ matrix.arch }}.dmg"
+          brew install create-dmg
+          if ! create-dmg --volname "Kadr" --background build/dmg-background.tiff --window-pos 200 120 \
+               --window-size 660 448 --icon-size 112 --icon "Kadr.app" 165 170 --hide-extension "Kadr.app" \
+               --app-drop-link 495 170 "$DMG" dmgsrc/; then
+            echo "create-dmg failed, plain image with an Applications link instead"
+            rm -f "$DMG"
+            ln -s /Applications dmgsrc/Applications
+            hdiutil create -volname Kadr -srcfolder dmgsrc -ov -format UDZO "$DMG"
+          fi
+          # recompress with LZMA (smaller; opens on macOS 10.15+, Kadr needs 11+)
+          hdiutil convert "$DMG" -format ULMO -o small.dmg && mv -f small.dmg "$DMG"
+          ls -la "$DMG"
+      - uses: actions/upload-artifact@v4
+        with: { name: "Kadr-macOS-${{ matrix.arch }}", path: "qt/Kadr-macOS-${{ matrix.arch }}.dmg" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "selftest-macos-${{ matrix.arch }}", path: "qt/selftest*" }
+
   rust:
-    # Kadr (rust/): one program for all three systems, built, checked and packaged here. The file names stay the
-    # ones copies of earlier versions look for, so they update into this one.
+    # The Rust version (rust/): released for Windows; also built and checked for macOS and Linux (not released there).
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -155,14 +262,17 @@ jobs:
   release:
     timeout-minutes: 40
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [rust]
+    needs: [linux, mac, rust]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: RELEASE_NOTES.md, sparse-checkout-cone-mode: false, path: src }
+      # Windows from the Rust version, macOS and Linux from the Qt version
       - uses: actions/download-artifact@v4
-        with: { pattern: "rust-*", merge-multiple: true }
+        with: { name: rust-Windows }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "Kadr-*", merge-multiple: true }
       - uses: softprops/action-gh-release@v2
         with:
           body_path: src/RELEASE_NOTES.md

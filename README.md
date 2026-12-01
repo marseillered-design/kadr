@@ -5,14 +5,12 @@
 # Kadr
 
 **Screenshots and screen recordings for Windows, macOS and Linux — and you choose where they go.**<br>
-Select an area, mark it up, and the link is on your clipboard a second later. Free, no account, no ads.<br>
-One small program written in Rust: a few megabytes, starts at once, takes little memory.
+Select an area, mark it up, and the link is on your clipboard a second later. Free, no account, no ads.
 
 [![download](https://img.shields.io/github/v/release/marseillered-design/kadr?label=download&color=0a84ff)](https://github.com/marseillered-design/kadr/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/marseillered-design/kadr/total?label=downloads&color=2ea043)](https://github.com/marseillered-design/kadr/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/marseillered-design/kadr/build.yml?branch=main&label=CI)](https://github.com/marseillered-design/kadr/actions/workflows/build.yml)
 [![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555)](#download)
-[![written in Rust](https://img.shields.io/badge/written%20in-Rust-dea584)](rust)
 [![7](https://img.shields.io/badge/languages-7-8957e5)](#how-to-use)
 [![MIT](https://img.shields.io/badge/license-MIT-orange)](LICENSE)
 
@@ -34,7 +32,7 @@ One small program written in Rust: a few megabytes, starts at once, takes little
 - **Screenshot in one key** — Shift+PageUp (⌘⇧2 on a Mac). Click a window to take exactly that window, or drag an area.
 - **Mark it up** — pen, line, arrow, rectangle, oval, highlighter, text, numbered steps, and pixelate / blur to hide private data.
 - **Share it** — upload to Catbox or ImgBB (no account needed) or to your own server: the link is copied at once. Or copy, save as PNG/JPG, print.
-- **Record the screen** — Shift+PageDown: a video of an area or a window, with your microphone (and the computer's sound on Windows and Linux).
+- **Record the screen** (Windows) — Shift+PageDown: MP4 with the computer's sound and your microphone.
 - **Small and private** — no account, no telemetry; history and settings stay on your computer. Updates itself from this page.
 - **7 languages** — English, Russian, Ukrainian, German, French, Spanish, Italian.
 
@@ -62,10 +60,7 @@ All files are on the [latest release](https://github.com/marseillered-design/kad
 - **Shift+PageUp** selects an area (**⌘⇧2** on a Mac). You can choose any key combination you like in Settings. The window under the cursor is highlighted: a click takes exactly that window, a click on the desktop takes the whole screen. A magnifier next to the cursor shows the pixels, coordinates and colour.
 - Tools on the right: pen (P), line (L), arrow (A), rectangle (R), ellipse (E), highlighter (M), text (T), numbered steps 1-2-3 (N), pixelate (B) and blur (U) to hide private data, colour, undo (Ctrl+Z). The mouse wheel changes the thickness and text size. Hold Shift for straight lines and squares.
 - Below the selection: **upload** (Ctrl+D) — the arrow next to it lets you pick where to upload; **copy** (Ctrl+C or Enter); **save** (Ctrl+S); **print** (Ctrl+P); **close** (Esc).
-- **Screen recording:** **Shift+PageDown** — select an area or click a window, switch the computer sound and the microphone on or off, press **Record** (Enter). A small bar next to the area shows the time and has stop and discard (and pause on Windows and Linux); the bar and the red outline never appear in the video. Press Shift+PageDown again to stop. The video goes to the Videos folder; the notice plays it, shows it in its folder or uploads it. Frames per second, folder and key in Settings → Screen recording.
-  - **Windows:** MP4 (H.264 + AAC) made by the encoder built into Windows, the picture straight from the video card.
-  - **macOS:** made by macOS itself (`screencapture`, a .mov file) with the microphone; it can't pause or record the computer's sound.
-  - **Linux:** made with GStreamer, which desktops already have: MP4, or WebM when the H.264 encoder isn't installed. On Wayland the system asks once which screen Kadr may record.
+- **Screen recording (Windows):** **Shift+PageDown** — select an area or click a window, switch the computer sound and the microphone on or off, press **Record** (Enter). A small bar next to the area shows the time and has pause, stop and discard; the bar and the red outline never appear in the video. Press Shift+PageDown again to stop. The MP4 (H.264 + AAC, made by the encoder built into Windows) goes to `Videos\Kadr`; the notice plays it, shows it in its folder or uploads it. Frames per second, folder and key in Settings → Screen recording.
 - Move the selection with the mouse or the arrow keys (Shift+arrows resize it); drag its corners and edges.
 - After an upload the link is already on your clipboard, and a notice appears in the corner: click it to open the link, or use the copy button.
 - Saving (Ctrl+S) shows a notice too: click it to open the picture, or use the folder button to show it in Explorer / Finder.
@@ -89,11 +84,12 @@ All files are on the [latest release](https://github.com/marseillered-design/kad
 
 ## Building
 
-Kadr is one Rust program for all three systems, in [rust](rust/README.md): `cargo build --release --workspace` in `rust/`. Everything is built, checked and packaged on GitHub by `.github/workflows/build.yml`; a `vX.Y.Z` tag publishes the installers on Releases.
+Everything is built, checked and packaged on GitHub by `.github/workflows/build.yml`; a `vX.Y.Z` tag publishes the installers on Releases.
 
-- **Installers:** Windows — `installer/windows/kadr.iss` (Inno Setup); macOS and Linux — `rust/packaging/`.
-- **Icon and pictures:** `tools/draw_icon.py` draws every size into `icons/`; `tools/installer_art.py` and `tools/dmg_background.py` draw the installer pictures.
+- **Windows:** the Rust version in [rust](rust/README.md) (`cargo build --release` in `rust/`); the installer is `installer/windows/kadr.iss` (Inno Setup). The Rust version also builds for macOS and Linux, but those releases come from the Qt version.
+- **macOS and Linux:** the Python + Qt version in [qt](qt/README.md).
+- **Icon and pictures:** `qt/tools/draw_icon.py` draws every size into `icons/`; `qt/tools/installer_art.py` and `qt/tools/dmg_background.py` draw the installer pictures.
 
-Versions up to 1.4 were written in C# (Windows) and Python + Qt (macOS, Linux); they are in the git history and update themselves into this one.
+Windows versions up to 1.4 were written in C#; they are in the git history and update themselves into the Rust one.
 
 Settings and history: Windows `%APPDATA%\Kadr`, macOS `~/Library/Application Support/Kadr`, Linux `~/.config/kadr`.
