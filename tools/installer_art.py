@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QLinearGradien
 
 import draw_icon  # noqa: E402
 
-OUT = Path(__file__).resolve().parents[2] / "installer" / "windows"
+OUT = Path(__file__).resolve().parents[1] / "installer" / "windows"
 
 
 def wizard(w: int, h: int) -> QImage:

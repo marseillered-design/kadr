@@ -1,7 +1,7 @@
 ﻿; Windows installer for Kadr (Inno Setup 6). Built on GitHub: ISCC installer\windows\kadr.iss
 ; A full wizard: language, welcome, licence, folder, Start menu folder, options, install, finish with "Launch".
 ; Installs for the current user (no administrator password), by default into %LOCALAPPDATA%\Programs\Kadr.
-; The pictures come from qt/tools/installer_art.py. Updates started by Kadr itself run silently into the same folder.
+; The pictures come from tools/installer_art.py. Updates started by Kadr itself run silently into the same folder.
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif

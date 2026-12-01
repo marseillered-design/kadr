@@ -1,5 +1,4 @@
-//! The 7 interface languages, from the same table as the other versions (qt/kadr/lang.json, exported from
-//! src/Lang.cs). Keys are the Russian texts.
+//! The 7 interface languages (rust/lang.json, with rust/lang-extra.json). Keys are the Russian texts.
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
@@ -9,7 +8,7 @@ const CODES: [&str; 7] = ["ru", "uk", "en", "de", "fr", "es", "it"];
 fn table() -> &'static HashMap<String, Vec<String>> {
     static T: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
     T.get_or_init(|| {
-        let mut m: HashMap<String, Vec<String>> = serde_json::from_str(include_str!("../../qt/kadr/lang.json")).unwrap_or_default();
+        let mut m: HashMap<String, Vec<String>> = serde_json::from_str(include_str!("../lang.json")).unwrap_or_default();
         // texts only the Qt and Rust versions have
         let extra: HashMap<String, Vec<String>> = serde_json::from_str(include_str!("../lang-extra.json")).unwrap_or_default();
         m.extend(extra);

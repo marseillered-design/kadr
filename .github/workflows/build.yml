@@ -11,166 +11,13 @@ env:
   VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dev' }}
   # Imgur Client ID built into the apps; set once under Settings -> Secrets and variables -> Actions (empty = Imgur needs one in Settings)
   KADR_IMGUR_CLIENT_ID: ${{ secrets.KADR_IMGUR_CLIENT_ID }}
-  # ImgBB API key built into the apps (api.imgbb.com); empty = ImgBB asks for a key in Settings
+  # ImgBB API key built into the app (api.imgbb.com); empty = ImgBB is not offered
   KADR_IMGBB_KEY: ${{ secrets.KADR_IMGBB_KEY }}
 
 jobs:
-  linux:
-    timeout-minutes: 40
-    runs-on: ubuntu-22.04          # older glibc = the packages run on more distributions
-    defaults: { run: { working-directory: qt } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - name: System libraries Qt needs (bundled into the packages) and packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
-            libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libegl1 libfuse2 fonts-dejavu-core rpm
-          sudo gem install --no-document fpm
-      - run: pip install -r requirements.txt pyinstaller
-      - name: Self-test (draws the overlay, dialogs and notices)
-        run: QT_QPA_PLATFORM=offscreen KADR_LANG=ru python -m kadr --render-test selftest
-      - name: Repaint check (simulated mouse and keys, no stale areas)
-        run: QT_QPA_PLATFORM=offscreen python -m kadr --paint-check
-      - name: Stamp the version (the updater compares it with the newest release)
-        run: python tools/stamp_version.py
-      - run: pyinstaller --noconfirm kadr.spec
-      - name: Self-test of the built program
-        run: QT_QPA_PLATFORM=offscreen KADR_LANG=uk dist/kadr/kadr --render-test selftest-built
-      - name: .deb and .rpm installers
-        run: bash ../installer/linux/build-packages.sh "${VERSION#v}"
-      - name: Check the .deb installs and starts
-        run: |
-          sudo apt-get install -y ./Kadr-Linux-amd64.deb
-          test -x /usr/bin/kadr && test -f /usr/share/applications/kadr.desktop && test -f /usr/share/icons/hicolor/256x256/apps/kadr.png
-          QT_QPA_PLATFORM=offscreen KADR_LANG=en kadr --render-test selftest-installed
-      - name: AppImage (no install, runs from anywhere)
-        run: |
-          mkdir -p AppDir/usr/bin
-          cp -r dist/kadr/* AppDir/usr/bin/
-          cp ../icons/kadr-256.png AppDir/kadr.png
-          cat > AppDir/AppRun <<'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/kadr" "$@"
-          EOF
-          chmod +x AppDir/AppRun
-          cp pkgroot/usr/share/applications/kadr.desktop AppDir/kadr.desktop
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool-x86_64.AppImage
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool-x86_64.AppImage AppDir Kadr-Linux-x86_64.AppImage
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kadr-Linux
-          path: |
-            qt/Kadr-Linux-amd64.deb
-            qt/Kadr-Linux-x86_64.rpm
-            qt/Kadr-Linux-x86_64.AppImage
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: selftest-linux, path: "qt/selftest*" }
-
-  mac:
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, arch: AppleSilicon }
-          - { os: macos-15-intel, arch: Intel }
-    runs-on: ${{ matrix.os }}
-    defaults: { run: { working-directory: qt } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install -r requirements.txt pyinstaller pillow
-      - name: Self-test (draws the overlay, dialogs and notices)
-        run: QT_QPA_PLATFORM=offscreen KADR_LANG=ru python -m kadr --render-test selftest
-      - name: Repaint check (simulated mouse and keys, no stale areas)
-        run: QT_QPA_PLATFORM=offscreen python -m kadr --paint-check
-      - run: |
-          python tools/stamp_version.py
-          sed -i '' "s/\"CFBundleShortVersionString\": \"1.0.0\"/\"CFBundleShortVersionString\": \"${VERSION#v}\"/" kadr.spec
-          pyinstaller --noconfirm kadr.spec
-      - name: Self-test of the built app
-        run: QT_QPA_PLATFORM=offscreen KADR_LANG=en dist/Kadr.app/Contents/MacOS/Kadr --render-test selftest-built
-      - name: Disk image with "drag to Applications"
-        run: |
-          codesign --force --deep --sign - dist/Kadr.app
-          python tools/dmg_background.py
-          tiffutil -cathidpicheck build/dmg-background.png build/dmg-background@2x.png -out build/dmg-background.tiff
-          mkdir -p dmgsrc && cp -R dist/Kadr.app dmgsrc/
-          DMG="Kadr-macOS-${{ matrix.arch }}.dmg"
-          brew install create-dmg
-          if ! create-dmg --volname "Kadr" --background build/dmg-background.tiff --window-pos 200 120 \
-               --window-size 660 448 --icon-size 112 --icon "Kadr.app" 165 170 --hide-extension "Kadr.app" \
-               --app-drop-link 495 170 "$DMG" dmgsrc/; then
-            echo "create-dmg failed, plain image with an Applications link instead"
-            rm -f "$DMG"
-            ln -s /Applications dmgsrc/Applications
-            hdiutil create -volname Kadr -srcfolder dmgsrc -ov -format UDZO "$DMG"
-          fi
-          # recompress with LZMA (smaller; opens on macOS 10.15+, Kadr needs 11+)
-          hdiutil convert "$DMG" -format ULMO -o small.dmg && mv -f small.dmg "$DMG"
-          ls -la "$DMG"
-      - uses: actions/upload-artifact@v4
-        with: { name: "Kadr-macOS-${{ matrix.arch }}", path: "qt/Kadr-macOS-${{ matrix.arch }}.dmg" }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "selftest-macos-${{ matrix.arch }}", path: "qt/selftest*" }
-
-  windows:
-    timeout-minutes: 40
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build with the C# compiler that ships with Windows
-        shell: powershell
-        run: ./build.ps1
-      - name: Screen recording check (records 2 s of the screen to MP4 with the encoder built into Windows)
-        shell: powershell
-        continue-on-error: true   # some server images lack Media Foundation; users' Windows has it
-        run: |
-          ./build.ps1 -TestOut "$env:RUNNER_TEMP/KadrTest.exe"
-          & "$env:RUNNER_TEMP/KadrTest.exe" --record-test "$env:RUNNER_TEMP/rec.mp4" 2 0 0 640 480
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Installer (Inno Setup)
-        shell: powershell
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          $ver = $env:VERSION.TrimStart("v").Split("-")[0]
-          & $iscc "/DAppVersion=$ver" installer\windows\kadr.iss
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Check the installer installs, starts Kadr after a silent update, and uninstalls
-        shell: powershell
-        run: |
-          # WaitForExit, not Start-Process -Wait: -Wait would also wait for Kadr, which the silent install starts
-          $p = Start-Process dist\Kadr-Setup-Windows.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=sendto" -PassThru
-          $p.WaitForExit()
-          $exe = "$env:LOCALAPPDATA\Programs\Kadr\Kadr.exe"
-          if (-not (Test-Path $exe)) { Write-Error "not installed"; exit 1 }
-          Start-Sleep 5
-          if (-not (Get-Process Kadr -ErrorAction SilentlyContinue)) { Write-Error "Kadr did not start after the silent install"; exit 1 }
-          Get-Process Kadr -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Process "$env:LOCALAPPDATA\Programs\Kadr\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" | Out-Null
-          for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep 1 }
-          if (Test-Path $exe) { Write-Error "not uninstalled"; exit 1 }
-          "install + restart + uninstall OK"
-          Copy-Item dist\Kadr-Setup-Windows.exe .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Kadr-Windows
-          path: |
-            Kadr-Setup-Windows.exe
-            Kadr.exe
-
   rust:
-    # The Rust version (rust/): one program for all three systems. Built, checked and packaged here with the same
-    # file names as the other versions; it takes over the releases once it can do everything they do.
+    # Kadr (rust/): one program for all three systems, built, checked and packaged here. The file names stay the
+    # ones copies of earlier versions look for, so they update into this one.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -297,7 +144,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a target/pkg/Kadr-Linux-x86_64.AppImage --capture-test appimage.png | grep "^SHOTS=1"
       - uses: actions/upload-artifact@v4
         with:
-          name: "rust-${{ matrix.name }}"   # not "Kadr-*": the release job collects those
+          name: "rust-${{ matrix.name }}"
           path: |
             rust/target/pkg/Kadr-Setup-Windows.exe
             rust/target/pkg/Kadr.exe
@@ -308,14 +155,14 @@ jobs:
   release:
     timeout-minutes: 40
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, mac, windows]
+    needs: [rust]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: RELEASE_NOTES.md, sparse-checkout-cone-mode: false, path: src }
       - uses: actions/download-artifact@v4
-        with: { pattern: "Kadr-*", merge-multiple: true }
+        with: { pattern: "rust-*", merge-multiple: true }
       - uses: softprops/action-gh-release@v2
         with:
           body_path: src/RELEASE_NOTES.md

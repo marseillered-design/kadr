@@ -1,37 +1,36 @@
-# Kadr in Rust
+# Kadr — the code
 
-One program for Windows, macOS and Linux that will replace both current versions (`src/`, C# for Windows,
-and `qt/`, Python + Qt for macOS and Linux) once it can do everything they do. Until then they keep shipping.
+One Rust program for Windows, macOS and Linux (since 2.0; versions up to 1.4 were C# for Windows and Python + Qt
+for macOS and Linux, and update themselves into this one: same file names, same settings.json and history.json).
 
-Stage 1 (done): tray icon and menu, the screenshot hotkey from settings.json, a frozen picture of every monitor,
-the selection overlay (dimming, grips, window under the cursor, magnifier, action bar, arrow keys), copy, save
-(PNG/JPG), upload (Catbox, ImgBB, Imgur, your own ShareX-style services), notices, the 7 languages of
-`qt/kadr/lang.json`, the same settings.json as the other versions.
-
-Stage 2 (done): drawing tools beside the selection (pen, line, arrow, rectangle, oval, highlighter, text, numbered
-steps, pixelate, blur; colour palette, size with the mouse wheel, Ctrl+Z, tool letters P L A R E M T N B U), one
-copy at a time (a second launch asks the running one for a screenshot), the settings and upload history windows
-(egui, their own process: `kadr --settings`, `kadr --history`; same history.json as the other versions), start
-with the system, and Linux capture in pure Rust: X11 directly, Wayland through the desktop's screenshot portal.
-
-Stage 3: self-update from GitHub Releases (src/updater.rs; the same file names and install methods as the other
-versions, so their installed copies update into this one), uploading files given on the command line ("Send to"),
-icon and version details in Kadr.exe, packages built in CI (packaging/: Windows installer from
-installer/windows/kadr.iss, Kadr.app + .dmg, .deb/.rpm/AppImage), and video on Windows (src/video_win.rs: DXGI
-duplication or GDI, unchanged frames skipped, Media Foundation H.264/AAC MP4, WASAPI computer sound + microphone;
-src/rec_ui.rs: the red frame and the pause/stop/delete panel, kept out of the video; Shift+PageDown, the video
-section in settings). Left: video on macOS and Linux, then the releases switch over.
+- `src/main.rs` — the tray app: hotkeys, the tray menu, notices, uploads, updates, recording.
+- `src/overlay.rs`, `src/shapes.rs` — the capture window: selection, window snapping, magnifier, drawing tools.
+- `src/capture_win.rs`, `src/capture_linux.rs` (X11, Wayland portal), `src/capture.rs` (macOS via xcap).
+- `src/video_win.rs` (DXGI + Media Foundation + WASAPI), `src/video_mac.rs` (screencapture),
+  `src/video_linux.rs` + `rec/` (kadr-rec, GStreamer, its own program so Kadr needs no video libraries),
+  `src/rec_ui.rs` (the frame and the panel, kept out of the video).
+- `src/ui.rs` — the settings and history windows (egui), run as `kadr --settings` / `kadr --history`.
+- `src/upload.rs` (Catbox, ImgBB, Imgur, your own services, proxy), `src/updater.rs` (GitHub Releases, SHA-256),
+  `src/instance.rs` (one copy at a time), `src/settings.rs`, `src/history.rs`, `src/i18n.rs` + `lang.json`.
+- `packaging/` — Kadr.app + .dmg, .deb/.rpm/AppImage; the Windows installer is `../installer/windows/kadr.iss`.
 
 ## Build
 
-    cargo build --release        # target/release/kadr(.exe), about 7.5 MB on Windows
+    cargo build --release --workspace     # target/release/kadr(.exe) and kadr-rec
 
 Windows with the GNU toolchain (no Visual Studio): put MSYS2's `mingw-w64-x86_64-binutils` on PATH and pass its
 dlltool, e.g. `RUSTFLAGS="-C dlltool=C:\path\to\dlltool.exe"`; the trimmed one in rustup lacks an assembler and
-programs built with it crash at start. GitHub builds use MSVC and need nothing extra.
+programs built with it crash at start. The icon in Kadr.exe needs a resource compiler (MSVC's rc, or windres with
+gcc). GitHub builds use MSVC and need nothing extra.
 
-Linux needs: pkg-config, libssl, libwayland, libxkbcommon (see the workflow). Builds on Ubuntu 22.04 run on newer systems too.
+Linux needs pkg-config, libssl, libwayland, libxkbcommon and libgstreamer1.0-dev (see the workflow). Builds on
+Ubuntu 22.04 run on newer systems too.
 
-Checks: `kadr --upload-test file.png Catbox` prints the link; `kadr --capture-test shot.png` grabs the screens and
-saves the first; `kadr --record-test out.mp4 3 [x y w h] [sys] [mic]` records and `kadr --video-check out.mp4`
-decodes it and reports frames, length, sound and brightness (Windows); `KADR_SELFTEST=dir` opens the overlay once.
+## Checks
+
+- `kadr --upload-test file.png Catbox` uploads one file and prints the link;
+- `kadr --capture-test shot.png` grabs the screens and saves the first;
+- `kadr --record-test out.mp4 3 [x y w h] [sys] [mic]` records; on Windows `kadr --video-check out.mp4` decodes it
+  and reports frames, length, sound and brightness;
+- `KADR_SELFTEST=dir` opens the overlay once and exits; `KADR_NO_UPLOAD=1` makes every upload fail (for scripted
+  tests on a real desktop); `KADR_UPDATE_TEST=http://127.0.0.1:port` points the updater at a stand-in for GitHub.
