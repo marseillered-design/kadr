@@ -24,6 +24,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, 
 use windows::Win32::UI::WindowsAndMessaging::{DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HCURSOR, HICON, ICONINFO};
 
 pub const AUDIO_RATE: u32 = 48000;
+pub const CAN_PAUSE: bool = true;
 const CHANNELS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +33,9 @@ pub struct Area {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// The monitor the area is on and its scale (used on Linux and macOS).
+    pub mon: (i32, i32, i32, i32),
+    pub scale: f32,
 }
 
 /// What a finished (or broken) recording left.
@@ -168,7 +172,7 @@ impl Recorder {
         self.shared.paused.load(Ordering::SeqCst)
     }
 
-    pub fn set_paused(&self, p: bool) {
+    pub fn set_paused(&mut self, p: bool) {
         if self.shared.paused.swap(p, Ordering::SeqCst) == p {
             return;
         }
@@ -183,7 +187,7 @@ impl Recorder {
     }
 
     /// Broke by itself (disk full, encoder error)?
-    pub fn failed(&self) -> bool {
+    pub fn failed(&mut self) -> bool {
         self.shared.error.lock().unwrap().is_some()
     }
 

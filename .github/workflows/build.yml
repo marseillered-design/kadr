@@ -191,7 +191,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev libwayland-dev libxkbcommon-dev xvfb x11-apps rpm libfuse2
+          sudo apt-get install -y pkg-config libssl-dev libwayland-dev libxkbcommon-dev xvfb x11-apps rpm libfuse2 \
+            libgstreamer1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-pulseaudio gstreamer1.0-plugins-base-apps
           sudo gem install --no-document fpm
       - name: Build (release)
         shell: bash
@@ -199,7 +200,7 @@ jobs:
           export KADR_VERSION="${VERSION#v}"   # 1.5.0 for a tag, 0.0.0-dev otherwise (never self-updates)
           # compiler errors also become an annotation: readable without a GitHub sign-in
           set +e
-          cargo build --release --locked 2>&1 | tee build.log
+          cargo build --release --locked --workspace 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             echo "::error title=Rust build::$(grep -E '^(error|warning: unused)' -A10 build.log | head -c 3000 | tr '\r\n' '  ' | sed 's/%/%25/g')"
@@ -225,7 +226,16 @@ jobs:
         run: |
           ./target/release/kadr.exe --record-test rec.mp4 2 0 0 640 480 | tee rec.log
           ./target/release/kadr.exe --video-check rec.mp4 | tee check.log
-          grep -q "ERROR=$" rec.log && grep -q "^SIZE=640x480" check.log
+          grep -q "ERROR= TOTAL" rec.log && grep -q "^SIZE=640x480" check.log
+      - name: Screen recording check on Linux (kadr-rec with GStreamer, X11 on a virtual screen)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'xclock -geometry 300x300+50+50 & sleep 1; ./target/release/kadr --record-test rec 3 0 0 640 480' | tee rec.log
+          file=$(sed -n 's/.* FILE=\(.*\) ERROR=.*/\1/p' rec.log)
+          grep -q "ERROR= TOTAL" rec.log && test -s "$file" || { echo "::error title=Rust recording check::$(cat rec.log)"; exit 1; }
+          gst-discoverer-1.0 "$file" | tee disc.log
+          grep -qi "duration: 0:00:0[2-4]" disc.log || { echo "::error title=Rust recording check::$(tr '\n' ' ' < disc.log)"; exit 1; }
       - name: Size
         shell: bash
         run: ls -la target/release/${{ matrix.exe }}

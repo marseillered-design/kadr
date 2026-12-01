@@ -61,5 +61,14 @@
 "Ça marche !",
 "¡Funciona!",
 "Funziona!"
+],
+"wayland.hotkey": [
+"В Wayland программы не могут сами ловить сочетания клавиш. Задай его в настройках системы (Клавиатура → Свои сочетания) с командой:",
+"У Wayland програми не можуть самі ловити поєднання клавіш. Задай його в налаштуваннях системи (Клавіатура → Власні поєднання) з командою:",
+"On Wayland apps can’t catch hotkeys themselves. Add one in the system settings (Keyboard → Custom Shortcuts) with this command:",
+"Unter Wayland können Programme selbst keine Tastenkürzel abfangen. Lege eines in den Systemeinstellungen an (Tastatur → Eigene Kürzel) mit dem Befehl:",
+"Sous Wayland, les applications ne peuvent pas capter les raccourcis elles-mêmes. Ajoutez-en un dans les paramètres du système (Clavier → Raccourcis personnalisés) avec la commande :",
+"En Wayland las aplicaciones no pueden capturar atajos por sí mismas. Añade uno en los ajustes del sistema (Teclado → Atajos personalizados) con el comando:",
+"Su Wayland le app non possono intercettare da sole le scorciatoie. Aggiungine una nelle impostazioni di sistema (Tastiera → Scorciatoie personalizzate) con il comando:"
 ]
 }

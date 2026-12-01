@@ -81,13 +81,15 @@ pub struct RecUi {
     pub elapsed: Duration,
     pub paused: bool,
     stop_key: String,
+    /// The recorder can pause (Windows, Linux); macOS' screencapture cannot, so there is no pause button.
+    can_pause: bool,
 }
 
 const BORDER: f32 = 3.0;
 
 impl RecUi {
     /// area = screen pixels (x, y, w, h); stop_key = the video hotkey's text, shown on the stop button's tip.
-    pub fn open(el: &ActiveEventLoop, area: (i32, i32, i32, i32), stop_key: String) -> Option<RecUi> {
+    pub fn open(el: &ActiveEventLoop, area: (i32, i32, i32, i32), stop_key: String, can_pause: bool) -> Option<RecUi> {
         let (x, y, w, h) = area;
         let mon = el
             .available_monitors()
@@ -119,7 +121,7 @@ impl RecUi {
         };
         let panel = Win::open(el, px, py, pw as u32, ph as u32)?;
         panel.window.set_cursor(CursorIcon::Move);
-        Some(RecUi { strips, panel, k, size: (pw as u32, ph as u32), mouse: (-1.0, -1.0), hover: None, elapsed: Duration::ZERO, paused: false, stop_key })
+        Some(RecUi { strips, panel, k, size: (pw as u32, ph as u32), mouse: (-1.0, -1.0), hover: None, elapsed: Duration::ZERO, paused: false, stop_key, can_pause })
     }
 
     pub fn owns(&self, id: WindowId) -> bool {
@@ -147,13 +149,15 @@ impl RecUi {
     }
 
     /// The buttons: pause/continue, stop and save, stop and delete.
+    /// The buttons: pause/continue, stop and save, stop and delete (index 0 is off-panel when pausing can't be done).
     fn buttons(&self) -> [(f32, f32, f32, f32); 3] {
         let k = self.k;
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let bs = 30.0 * k;
         let y = (h - bs) / 2.0;
         let right = w - 5.0 * k;
-        [(right - 3.0 * bs, y, bs, bs), (right - 2.0 * bs, y, bs, bs), (right - bs, y, bs, bs)]
+        let pause = if self.can_pause { (right - 3.0 * bs, y, bs, bs) } else { (-100.0, -100.0, 0.0, 0.0) };
+        [pause, (right - 2.0 * bs, y, bs, bs), (right - bs, y, bs, bs)]
     }
 
     pub fn event(&mut self, id: WindowId, ev: WindowEvent) -> Option<Action> {
@@ -230,6 +234,9 @@ impl RecUi {
         let ink = if self.paused { rgba(251, 180, 80, 255) } else { rgba(255, 255, 255, 255) };
         gfx::ui_font().draw(&mut pm, &time, 30.0 * k, cy + px * 0.36, px, ink);
         for (i, (x, y, bw, bh)) in self.buttons().iter().enumerate() {
+            if *bw <= 0.0 {
+                continue;
+            }
             if self.hover == Some(i) {
                 gfx::fill_round(&mut pm, x + 2.0 * k, y + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 5.0 * k, rgba(62, 62, 66, 255));
             }

@@ -5,6 +5,8 @@
 mod capture;
 #[cfg(target_os = "linux")]
 mod capture_linux;
+#[cfg(target_os = "linux")]
+mod linux_keys;
 #[cfg(windows)]
 mod capture_win;
 mod gfx;
@@ -21,14 +23,18 @@ mod ui;
 mod updater;
 mod rec_ui;
 mod upload;
-#[cfg(not(windows))]
-mod video_none;
+#[cfg(target_os = "linux")]
+mod video_linux;
+#[cfg(target_os = "macos")]
+mod video_mac;
 #[cfg(windows)]
 mod video_win;
 #[cfg(windows)]
 mod win_extra;
-#[cfg(not(windows))]
-use video_none as video;
+#[cfg(target_os = "linux")]
+use video_linux as video;
+#[cfg(target_os = "macos")]
+use video_mac as video;
 #[cfg(windows)]
 use video_win as video;
 
@@ -113,6 +119,8 @@ struct App {
     quit_at: Option<Instant>,
     next_try: Instant,
     updated: bool,
+    /// Started with --capture (a desktop shortcut) and no Kadr was running: take the screenshot at once.
+    capture_at_start: bool,
     /// Started with image files: upload them, then quit (no tray).
     files: Vec<std::path::PathBuf>,
     files_mode: bool,
@@ -138,21 +146,24 @@ fn main() {
         return;
     }
     // build check: --record-test out.mp4 seconds [x y w h] [sys] [mic] records the screen and reports
-    #[cfg(windows)]
     if args.len() >= 4 && args[1] == "--record-test" {
         let n: Vec<i32> = args.iter().skip(3).filter_map(|a| a.parse().ok()).collect();
         let secs = *n.first().unwrap_or(&2) as u64;
-        let area = if n.len() >= 5 { video_win::Area { x: n[1], y: n[2], w: n[3], h: n[4] } } else { video_win::Area { x: 0, y: 0, w: 1280, h: 720 } };
+        let (x, y, w, h) = if n.len() >= 5 { (n[1], n[2], n[3], n[4]) } else { (0, 0, 1280, 720) };
+        let area = video::Area { x, y, w, h, mon: (0, 0, x + w, y + h), scale: 1.0 };
         let fps = args.iter().find_map(|a| a.strip_prefix("fps=")).and_then(|v| v.parse().ok()).unwrap_or(30);
         let started = Instant::now();
-        match video_win::Recorder::start(area, std::path::PathBuf::from(&args[2]), fps, args.iter().any(|a| a == "sys"), args.iter().any(|a| a == "mic")) {
+        match video::Recorder::start(area, std::path::PathBuf::from(&args[2]), fps, args.iter().any(|a| a == "sys"), args.iter().any(|a| a == "mic")) {
             Ok(r) => {
                 let (sys, mic) = (r.sys_on, r.mic_on);
                 std::thread::sleep(std::time::Duration::from_secs(secs));
+                #[cfg(windows)]
                 let (frames, same) = r.counts();
+                #[cfg(not(windows))]
+                let (frames, same) = (0, 0);
                 let res = r.stop();
                 let size = std::fs::metadata(&res.path).map(|m| m.len()).unwrap_or(0);
-                println!("RECORDED={:.1}s FRAMES={frames} UNCHANGED={same} BYTES={size} SYS={sys} MIC={mic} ERROR={} TOTAL={}ms", res.duration.as_secs_f32(), res.error.unwrap_or_default(), started.elapsed().as_millis());
+                println!("RECORDED={:.1}s FRAMES={frames} UNCHANGED={same} BYTES={size} SYS={sys} MIC={mic} FILE={} ERROR={} TOTAL={}ms", res.duration.as_secs_f32(), res.path.display(), res.error.unwrap_or_default(), started.elapsed().as_millis());
             }
             Err(e) => println!("ERROR={e}"),
         }
@@ -193,7 +204,8 @@ fn main() {
     let listener = if selftest.is_some() || !files.is_empty() {
         None
     } else {
-        match instance::start(if tray_only { "tray" } else { "capture" }, wait) {
+        let cmd = if tray_only { "tray" } else if args.iter().any(|a| a == "--video") { "video" } else { "capture" };
+        match instance::start(cmd, wait) {
             instance::Start::First(l) => Some(l),
             instance::Start::Other => return,
             instance::Start::Alone => None,
@@ -211,7 +223,7 @@ fn main() {
     let mut app = App {
         s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, rereg_at: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
         menu_update: None, menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
-        updated: args.iter().any(|a| a == "--updated"), files, files_mode: false, asked: None,
+        updated: args.iter().any(|a| a == "--updated"), capture_at_start: args.iter().any(|a| a == "--capture"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
     let _ = event_loop.run_app(&mut app);
@@ -240,11 +252,8 @@ impl App {
         }
         let add = MenuItem::new(t("Добавить свой сервис…"), true, None);
         let _ = dests.append_items(&[&PredefinedMenuItem::separator(), &add]);
-        let _ = menu.append_items(&[&shot, &full]);
-        if cfg!(windows) {
-            let _ = menu.append(&video);
-            self.menu_video = Some(video.id().clone());
-        }
+        let _ = menu.append_items(&[&shot, &full, &video]);
+        self.menu_video = Some(video.id().clone());
         let _ = menu.append_items(&[&PredefinedMenuItem::separator(), &file, &clip, &dests, &PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
         self.menu_full = Some(full.id().clone());
         self.menu_file = Some(file.id().clone());
@@ -311,6 +320,19 @@ impl App {
     /// (Re)registers the screenshot hotkey from settings; tells when another program holds it.
     fn register_hotkey(&mut self, el: &ActiveEventLoop) {
         self.unregister_hotkey();
+        // Wayland: no program may catch keys; GNOME runs "kadr --capture" for a shortcut in its own settings
+        #[cfg(target_os = "linux")]
+        if capture_linux::wayland() {
+            if linux_keys::gnome() {
+                let binding = if self.s.hook_print_screen { linux_keys::accel(&self.s.hotkey_parts()) } else { None };
+                let video = if self.s.video_hotkey_on() { linux_keys::accel(&self.s.video_hotkey_parts()) } else { None };
+                let r = linux_keys::set("kadr", "Kadr", "--capture", binding).and_then(|_| linux_keys::set("kadr-video", "Kadr video", "--video", video));
+                if let Err(e) = r {
+                    self.toast(el, &t("Кадр"), &e, None, Click::None, true, 10);
+                }
+            }
+            return;
+        }
         self.hotkey_busy = false;
         if self.s.hook_print_screen {
             if self.hotkeys.is_none() {
@@ -323,9 +345,9 @@ impl App {
                 }
             }
         }
-        // the video hotkey (Windows: the Rust version records there for now)
+        // the video hotkey
         let mut video_busy = false;
-        if cfg!(windows) && self.s.video_hotkey_on() {
+        if self.s.video_hotkey_on() {
             if self.hotkeys.is_none() {
                 self.hotkeys = GlobalHotKeyManager::new().ok();
             }
@@ -577,14 +599,14 @@ impl App {
     }
 
     /// Starts recording the area the overlay gave.
-    fn start_recording(&mut self, el: &ActiveEventLoop, area: (i32, i32, i32, i32), sys: bool, mic: bool) {
+    fn start_recording(&mut self, el: &ActiveEventLoop, area: (i32, i32, i32, i32), mon: (i32, i32, i32, i32), scale: f32, sys: bool, mic: bool) {
         if (sys, mic) != (self.s.video_sys(), self.s.video_mic()) {
             self.s.set_video_sound(sys, mic);
             self.s.save();
         }
         let name = format!("{} {}.mp4", t("Видео"), chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
         let path = std::path::PathBuf::from(self.s.video_folder()).join(name);
-        let a = video::Area { x: area.0, y: area.1, w: area.2, h: area.3 };
+        let a = video::Area { x: area.0, y: area.1, w: area.2, h: area.3, mon, scale };
         match video::Recorder::start(a, path, self.s.video_fps(), sys, mic) {
             Err(e) => {
                 self.toast(el, &t("Не удалось начать запись"), &e, None, Click::None, true, 15);
@@ -592,8 +614,9 @@ impl App {
             Ok(r) => {
                 let missing = if sys && !r.sys_on { Some(t("звук компьютера")) } else if mic && !r.mic_on { Some(t("микрофон")) } else { None };
                 let key = if self.registered_video.is_some() { self.s.video_hotkey_text() } else { String::new() };
-                let Some(ui) = rec_ui::RecUi::open(el, area, key) else {
-                    let _ = r.stop();
+                let Some(ui) = rec_ui::RecUi::open(el, area, key, video::CAN_PAUSE) else {
+                    let res = r.stop();
+                    let _ = std::fs::remove_file(res.path);
                     return;
                 };
                 self.rec = Some((r, ui));
@@ -655,8 +678,8 @@ impl App {
     }
 
     fn handle_outcome(&mut self, el: &ActiveEventLoop, out: Outcome, to: Option<String>) {
-        if let Outcome::Record { area, sys, mic } = out {
-            self.start_recording(el, area, sys, mic);
+        if let Outcome::Record { area, mon, scale, sys, mic } = out {
+            self.start_recording(el, area, mon, scale, sys, mic);
             return;
         }
         let Outcome::Done(img, action) = out else { return };
@@ -751,7 +774,7 @@ impl ApplicationHandler<UserEvent> for App {
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
         if cause == StartCause::Init {
             self.start(el);
-            if self.selftest.is_some() {
+            if self.selftest.is_some() || self.capture_at_start {
                 self.capture(el, false);
             }
         }
@@ -774,6 +797,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Recorded(r, keep) => self.recorded(el, r, keep),
             UserEvent::Remote(cmd) => match cmd.as_str() {
                 "capture" => self.capture(el, false),
+                "video" => self.video_key(el),
                 // the settings window is open: the hotkey is being changed there
                 "pause" => {
                     self.unregister_hotkey();

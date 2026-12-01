@@ -1,0 +1,18 @@
+[package]
+name = "kadr-rec"
+version = "0.0.0-dev"
+edition = "2021"
+description = "Kadr's screen recorder for Linux (GStreamer), run by Kadr as its own process so Kadr itself needs no video libraries"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "kadr-rec"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = "0.25"
+ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+pollster = "0.4"
+enumflags2 = "0.7"
+dirs = "7"

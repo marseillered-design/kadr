@@ -240,7 +240,7 @@ impl SettingsApp {
             self.message = Some(f("Сочетание «{0}» мешало бы печатать. Добавь Ctrl, Alt или Shift (например Shift+PageUp) или возьми F1–F12, PrtScn, Pause, Insert, PageUp.", &[&self.hotkey]));
             return;
         }
-        if cfg!(windows) {
+        {
             if self.video_on && self.s.hook_print_screen && parts(&self.video_key) == parts(&self.hotkey) {
                 self.message = Some(t("Для снимка и для видео нужны разные сочетания клавиш."));
                 return;
@@ -289,6 +289,13 @@ impl SettingsApp {
                 key_field(ui, self.s.hook_print_screen, &mut self.capturing, &mut self.hotkey);
             });
             hint(ui, &t("Щёлкни в поле и нажми нужное сочетание, например Shift+PageUp. Пока открыто это окно, сочетание не срабатывает."));
+            // Wayland outside GNOME: the shortcut is set by hand in the system settings
+            #[cfg(target_os = "linux")]
+            if crate::capture_linux::wayland() && !crate::linux_keys::gnome() {
+                hint(ui, &t("wayland.hotkey"));
+                let mut cmd = crate::linux_keys::command("--capture");
+                ui.add(egui::TextEdit::singleline(&mut cmd).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+            }
             let auto = if cfg!(windows) { t("Запускать Кадр вместе с Windows") } else { t("Запускать Кадр вместе с системой") };
             ui.checkbox(&mut self.autostart, auto);
             if cfg!(windows) {
@@ -387,9 +394,6 @@ impl SettingsApp {
 
     /// Windows only for now: the Rust version records videos there.
     fn video(&mut self, ui: &mut egui::Ui) {
-        if !cfg!(windows) {
-            return;
-        }
         group(ui, &t("Запись видео"), |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.video_on, t("Начать и остановить:"));

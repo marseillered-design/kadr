@@ -1,3 +1,7 @@
+[workspace]
+# kadr-rec: the Linux screen recorder (GStreamer), its own program so Kadr needs no video libraries
+members = [".", "rec"]
+
 [package]
 name = "kadr"
 version = "0.0.0-dev"
@@ -32,6 +36,7 @@ rfd = "0.15"
 # (src/capture_linux.rs, pure Rust), macOS through xcap
 [target.'cfg(target_os = "macos")'.dependencies]
 xcap = "0.9"
+libc = "0.2"   # stopping macOS' screencapture (SIGINT)
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", features = ["randr"] }

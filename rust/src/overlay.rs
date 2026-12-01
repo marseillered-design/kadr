@@ -45,7 +45,7 @@ pub enum Outcome {
     /// The cropped picture and what to do with it: "copy", "save" or "upload".
     Done(image::RgbaImage, &'static str),
     /// Video mode: record this area (screen pixels: x, y, w, h) with or without the computer's sound and the mic.
-    Record { area: (i32, i32, i32, i32), sys: bool, mic: bool },
+    Record { area: (i32, i32, i32, i32), mon: (i32, i32, i32, i32), scale: f32, sys: bool, mic: bool },
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -855,7 +855,8 @@ impl Overlay {
         let (Some(s), Some((sys, mic))) = (self.sel, self.video) else { return };
         let shot = &self.shots[self.active];
         let area = (shot.x + s.x.round() as i32, shot.y + s.y.round() as i32, s.w.round().max(2.0) as i32, s.h.round().max(2.0) as i32);
-        self.outcome = Some(Outcome::Record { area, sys, mic });
+        let mon = (shot.x, shot.y, shot.w as i32, shot.h as i32);
+        self.outcome = Some(Outcome::Record { area, mon, scale: shot.scale, sys, mic });
         self.close();
     }
 
