@@ -17,7 +17,10 @@ with the system, and Linux capture in pure Rust: X11 directly, Wayland through t
 Stage 3: self-update from GitHub Releases (src/updater.rs; the same file names and install methods as the other
 versions, so their installed copies update into this one), uploading files given on the command line ("Send to"),
 icon and version details in Kadr.exe, packages built in CI (packaging/: Windows installer from
-installer/windows/kadr.iss, Kadr.app + .dmg, .deb/.rpm/AppImage). Then video, then the releases switch over.
+installer/windows/kadr.iss, Kadr.app + .dmg, .deb/.rpm/AppImage), and video on Windows (src/video_win.rs: DXGI
+duplication or GDI, unchanged frames skipped, Media Foundation H.264/AAC MP4, WASAPI computer sound + microphone;
+src/rec_ui.rs: the red frame and the pause/stop/delete panel, kept out of the video; Shift+PageDown, the video
+section in settings). Left: video on macOS and Linux, then the releases switch over.
 
 ## Build
 
@@ -30,4 +33,5 @@ programs built with it crash at start. GitHub builds use MSVC and need nothing e
 Linux needs: pkg-config, libssl, libwayland, libxkbcommon (see the workflow). Builds on Ubuntu 22.04 run on newer systems too.
 
 Checks: `kadr --upload-test file.png Catbox` prints the link; `kadr --capture-test shot.png` grabs the screens and
-saves the first; `KADR_SELFTEST=dir` opens the overlay once and exits.
+saves the first; `kadr --record-test out.mp4 3 [x y w h] [sys] [mic]` records and `kadr --video-check out.mp4`
+decodes it and reports frames, length, sound and brightness (Windows); `KADR_SELFTEST=dir` opens the overlay once.

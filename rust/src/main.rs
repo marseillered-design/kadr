@@ -18,9 +18,16 @@ mod system;
 mod toast;
 mod ui;
 mod updater;
+mod rec_ui;
 mod upload;
+#[cfg(not(windows))]
+mod video_none;
 #[cfg(windows)]
 mod video_win;
+#[cfg(not(windows))]
+use video_none as video;
+#[cfg(windows)]
+use video_win as video;
 
 use std::time::Instant;
 
@@ -40,7 +47,9 @@ use toast::{Click, Toast};
 
 #[derive(Debug)]
 enum UserEvent {
-    Hotkey,
+    Hotkey(u32),
+    /// A recording finished on its thread (keep = saved, not discarded).
+    Recorded(video::Result, bool),
     TrayClick,
     Menu(MenuId),
     /// A second launch asked the running copy for something ("capture").
@@ -74,6 +83,11 @@ struct App {
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_busy: bool,
     registered: Option<HotKey>,
+    registered_video: Option<HotKey>,
+    menu_video: Option<MenuId>,
+    /// The recording in progress and its frame and panel.
+    rec: Option<(video::Recorder, rec_ui::RecUi)>,
+    rec_tick: Instant,
     /// The settings window asked to stop the hotkey; it comes back when that window closes.
     paused: bool,
     menu_update: Option<MenuId>,
@@ -133,6 +147,14 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if args.len() >= 3 && args[1] == "--video-check" {
+        match video_win::check(std::path::Path::new(&args[2])) {
+            Ok(s) => println!("{s}"),
+            Err(e) => println!("ERROR={e}"),
+        }
+        return;
+    }
     // build check: --capture-test file.png grabs the screens, saves the first one and counts the windows
     if args.len() >= 3 && args[1] == "--capture-test" {
         match capture::grab_all() {
@@ -176,7 +198,7 @@ fn main() {
         });
     }
     let mut app = App {
-        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, paused: false,
+        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
         menu_update: None, updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
         updated: args.iter().any(|a| a == "--updated"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
@@ -189,11 +211,17 @@ impl App {
     fn menu(&mut self) -> Menu {
         let menu = Menu::new();
         let shot = MenuItem::new(t("Сделать снимок"), true, None);
+        let video = MenuItem::new(if self.rec.is_some() { t("Остановить запись") } else { t("Записать видео") }, true, None);
         let history = MenuItem::new(t("История загрузок"), true, None);
         let settings = MenuItem::new(t("Настройки"), true, None);
         let update = MenuItem::new(format!("{}   ({})", t("Проверить обновления"), if updater::is_dev() { "dev" } else { updater::version() }), true, None);
         let quit = MenuItem::new(t("Выход"), true, None);
-        let _ = menu.append_items(&[&shot, &PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
+        let _ = menu.append_items(&[&shot]);
+        if cfg!(windows) {
+            let _ = menu.append(&video);
+            self.menu_video = Some(video.id().clone());
+        }
+        let _ = menu.append_items(&[&PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
         self.menu_update = Some(update.id().clone());
         self.menu_shot = Some(shot.id().clone());
         self.menu_history = Some(history.id().clone());
@@ -246,7 +274,7 @@ impl App {
         let p = self.proxy.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.state == HotKeyState::Pressed {
-                let _ = p.send_event(UserEvent::Hotkey);
+                let _ = p.send_event(UserEvent::Hotkey(e.id));
             }
         }));
         self.register_hotkey(el);
@@ -260,15 +288,34 @@ impl App {
             if self.hotkeys.is_none() {
                 self.hotkeys = GlobalHotKeyManager::new().ok();
             }
-            if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), hotkey(&self.s)) {
+            if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), hotkey(self.s.hotkey_parts())) {
                 self.hotkey_busy = m.register(hk).is_err();
                 if !self.hotkey_busy {
                     self.registered = Some(hk);
                 }
             }
         }
+        // the video hotkey (Windows: the Rust version records there for now)
+        let mut video_busy = false;
+        if cfg!(windows) && self.s.video_hotkey_on() {
+            if self.hotkeys.is_none() {
+                self.hotkeys = GlobalHotKeyManager::new().ok();
+            }
+            if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), hotkey(self.s.video_hotkey_parts())) {
+                if Some(hk.id()) != self.registered.map(|h| h.id()) {
+                    video_busy = m.register(hk).is_err();
+                    if !video_busy {
+                        self.registered_video = Some(hk);
+                    }
+                }
+            }
+        }
+        if video_busy && !self.hotkey_busy {
+            let text = f("Сочетание {0} занято другой программой. Выбери другое в настройках.", &[&self.s.video_hotkey_text()]);
+            self.toast(el, &t("Кадр"), &text, None, Click::None, true, 12);
+        }
         if self.hotkey_busy {
-            let text = f("Сочетание {0} занято другой программой. Выбери другое в настройках.", &[&hotkey_text(&self.s)]);
+            let text = f("Сочетание {0} занято другой программой. Выбери другое в настройках.", &[&self.s.hotkey_text()]);
             self.toast(el, &t("Кадр"), &text, None, Click::None, true, 12);
         }
     }
@@ -276,7 +323,7 @@ impl App {
     /// A capture, an upload or the settings window is open: an update must wait.
     fn busy(&mut self) -> bool {
         let window = self.window.as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false);
-        self.overlay.is_some() || self.uploads > 0 || window || self.paused
+        self.overlay.is_some() || self.uploads > 0 || window || self.paused || self.rec.is_some()
     }
 
     /// Asks GitHub for the newest release on a thread; manual = from the menu (also says when there is nothing new).
@@ -366,6 +413,9 @@ impl App {
         if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), self.registered.take()) {
             let _ = m.unregister(hk);
         }
+        if let (Some(m), Some(hk)) = (self.hotkeys.as_ref(), self.registered_video.take()) {
+            let _ = m.unregister(hk);
+        }
     }
 
     /// Opens the settings or history window, unless one is open already.
@@ -380,8 +430,17 @@ impl App {
         }
     }
 
-    fn capture(&mut self, el: &ActiveEventLoop) {
-        if self.overlay.is_some() {
+    /// The video hotkey: stops a recording, or opens the area picker in video mode.
+    fn video_key(&mut self, el: &ActiveEventLoop) {
+        if self.rec.is_some() {
+            self.stop_recording(true);
+        } else {
+            self.capture(el, true);
+        }
+    }
+
+    fn capture(&mut self, el: &ActiveEventLoop, video: bool) {
+        if self.overlay.is_some() || self.rec.is_some() {
             return;
         }
         let started = Instant::now();
@@ -403,7 +462,8 @@ impl App {
         let grabbed = started.elapsed();
         let wins = capture::windows();
         let pen = Pen { color: self.s.pen_color(), size: self.s.pen_size(), palette: self.s.palette() };
-        match Overlay::open(el, shots, wins, self.s.default_dest(), pen) {
+        let video = video.then(|| (self.s.video_sys(), self.s.video_mic()));
+        match Overlay::open(el, shots, wins, self.s.default_dest(), pen, video) {
             Ok(o) => self.overlay = Some(o),
             Err(e) => {
                 self.toast(el, &t("Не удалось снять экран"), &e, None, Click::None, true, 8);
@@ -425,7 +485,87 @@ impl App {
         Some(id)
     }
 
+    /// Starts recording the area the overlay gave.
+    fn start_recording(&mut self, el: &ActiveEventLoop, area: (i32, i32, i32, i32), sys: bool, mic: bool) {
+        if (sys, mic) != (self.s.video_sys(), self.s.video_mic()) {
+            self.s.set_video_sound(sys, mic);
+            self.s.save();
+        }
+        let name = format!("{} {}.mp4", t("Видео"), chrono::Local::now().format("%Y-%m-%d %H-%M-%S"));
+        let path = std::path::PathBuf::from(self.s.video_folder()).join(name);
+        let a = video::Area { x: area.0, y: area.1, w: area.2, h: area.3 };
+        match video::Recorder::start(a, path, self.s.video_fps(), sys, mic) {
+            Err(e) => {
+                self.toast(el, &t("Не удалось начать запись"), &e, None, Click::None, true, 15);
+            }
+            Ok(r) => {
+                let missing = if sys && !r.sys_on { Some(t("звук компьютера")) } else if mic && !r.mic_on { Some(t("микрофон")) } else { None };
+                let key = if self.registered_video.is_some() { self.s.video_hotkey_text() } else { String::new() };
+                let Some(ui) = rec_ui::RecUi::open(el, area, key) else {
+                    let _ = r.stop();
+                    return;
+                };
+                self.rec = Some((r, ui));
+                self.rec_tick = Instant::now();
+                if let Some(m) = missing {
+                    self.toast(el, &t("Запись идёт без части звука"), &f("Не нашлось устройство: {0}.", &[&m]), None, Click::None, false, 8);
+                }
+                self.refresh_tray();
+            }
+        }
+    }
+
+    /// The tray menu and tooltip follow the recording state.
+    fn refresh_tray(&mut self) {
+        let menu = self.menu();
+        let tip = if self.rec.is_some() {
+            if self.registered_video.is_some() { f("Кадр — идёт запись ({0} — стоп)", &[&self.s.video_hotkey_text()]) } else { t("Кадр — идёт запись") }
+        } else {
+            t("Кадр")
+        };
+        if let Some(tr) = self.tray.as_ref() {
+            tr.set_menu(Some(Box::new(menu)));
+            let _ = tr.set_tooltip(Some(tip));
+        }
+    }
+
+    /// Stops the recording; the file is finished on a thread (keep = false deletes it).
+    fn stop_recording(&mut self, keep: bool) {
+        let Some((r, mut ui)) = self.rec.take() else { return };
+        ui.close();
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = r.stop();
+            let _ = p.send_event(UserEvent::Recorded(res, keep));
+        });
+        self.refresh_tray();
+    }
+
+    fn recorded(&mut self, el: &ActiveEventLoop, r: video::Result, keep: bool) {
+        if !keep {
+            let _ = std::fs::remove_file(&r.path);
+            return;
+        }
+        let file = r.path.to_string_lossy().to_string();
+        let exists = r.path.exists();
+        if let Some(e) = r.error {
+            let click = if exists { Click::Open(file) } else { Click::None };
+            self.toast(el, &t("Запись прервалась"), &e, r.thumb.as_ref(), click, true, 15);
+            return;
+        }
+        let bytes = std::fs::metadata(&r.path).map(|m| m.len()).unwrap_or(0);
+        let size = if bytes < 1024 * 1024 { f("{0} КБ", &[&(bytes / 1024).max(1).to_string()]) } else { f("{0} МБ", &[&format!("{:.1}", bytes as f64 / 1048576.0)]) };
+        let s = r.duration.as_secs();
+        let dur = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+        let name = r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.toast(el, &t("Видео записано"), &format!("{dur} · {size} · {name}"), r.thumb.as_ref(), Click::Open(file), false, 20);
+    }
+
     fn handle_outcome(&mut self, el: &ActiveEventLoop, out: Outcome) {
+        if let Outcome::Record { area, sys, mic } = out {
+            self.start_recording(el, area, sys, mic);
+            return;
+        }
         let Outcome::Done(img, action) = out else { return };
         match action {
             "copy" => {
@@ -490,7 +630,7 @@ impl ApplicationHandler<UserEvent> for App {
         if cause == StartCause::Init {
             self.start(el);
             if self.selftest.is_some() {
-                self.capture(el);
+                self.capture(el, false);
             }
         }
     }
@@ -499,9 +639,18 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
-            UserEvent::Hotkey | UserEvent::TrayClick => self.capture(el),
+            UserEvent::Hotkey(id) if self.registered_video.map(|h| h.id()) == Some(id) => self.video_key(el),
+            UserEvent::Hotkey(_) => self.capture(el, false),
+            UserEvent::TrayClick => {
+                if self.rec.is_some() {
+                    self.stop_recording(true); // a click on the tray icon while recording stops it
+                } else {
+                    self.capture(el, false);
+                }
+            }
+            UserEvent::Recorded(r, keep) => self.recorded(el, r, keep),
             UserEvent::Remote(cmd) => match cmd.as_str() {
-                "capture" => self.capture(el),
+                "capture" => self.capture(el, false),
                 // the settings window is open: the hotkey is being changed there
                 "pause" => {
                     self.unregister_hotkey();
@@ -523,7 +672,9 @@ impl ApplicationHandler<UserEvent> for App {
             },
             UserEvent::Menu(id) => {
                 if Some(&id) == self.menu_shot.as_ref() {
-                    self.capture(el);
+                    self.capture(el, false);
+                } else if Some(&id) == self.menu_video.as_ref() {
+                    self.video_key(el);
                 } else if Some(&id) == self.menu_settings.as_ref() {
                     self.open_window("settings");
                 } else if Some(&id) == self.menu_history.as_ref() {
@@ -564,6 +715,20 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        if let Some((r, ui)) = self.rec.as_mut() {
+            if ui.owns(id) {
+                match ui.event(id, ev) {
+                    Some(rec_ui::Action::Pause) => {
+                        r.set_paused(!r.paused());
+                        ui.update(r.elapsed(), r.paused());
+                    }
+                    Some(rec_ui::Action::Stop) => self.stop_recording(true),
+                    Some(rec_ui::Action::Discard) => self.stop_recording(false),
+                    None => {}
+                }
+                return;
+            }
+        }
         if let Some(o) = self.overlay.as_mut() {
             if let Some(i) = o.owns(id) {
                 o.event(i, ev);
@@ -642,8 +807,20 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.toasts.retain(|x| !x.closed);
+        // recording: the panel's clock every half second; a broken recording (disk full…) stops itself
+        if let Some((r, ui)) = self.rec.as_mut() {
+            if r.failed() {
+                self.stop_recording(true);
+            } else if now >= self.rec_tick {
+                ui.update(r.elapsed(), r.paused());
+                self.rec_tick = now + std::time::Duration::from_millis(500);
+            }
+        }
         // wake for the next notice to close, the update check, a waiting install, or the paused hotkey
         let mut next = self.toasts.iter().map(|x| x.until).min().unwrap_or(self.next_check).min(self.next_check);
+        if self.rec.is_some() {
+            next = next.min(self.rec_tick);
+        }
         if self.pending.is_some() {
             next = next.min(self.next_try);
         }
@@ -672,8 +849,8 @@ fn encode(img: &image::RgbaImage, s: &Settings) -> Vec<u8> {
     out.into_inner()
 }
 
-fn hotkey(s: &Settings) -> Option<HotKey> {
-    let (ctrl, alt, shift, meta, key) = s.hotkey_parts();
+fn hotkey(parts: (bool, bool, bool, bool, String)) -> Option<HotKey> {
+    let (ctrl, alt, shift, meta, key) = parts;
     let code = match key.to_lowercase().as_str() {
         "pgup" | "pageup" => Code::PageUp,
         "pgdown" | "pagedown" => Code::PageDown,
@@ -709,13 +886,3 @@ fn hotkey(s: &Settings) -> Option<HotKey> {
     Some(HotKey::new(if m.is_empty() { None } else { Some(m) }, code))
 }
 
-fn hotkey_text(s: &Settings) -> String {
-    let (ctrl, alt, shift, meta, key) = s.hotkey_parts();
-    let mut parts = Vec::new();
-    if ctrl { parts.push("Ctrl".to_string()); }
-    if alt { parts.push("Alt".into()); }
-    if shift { parts.push("Shift".into()); }
-    if meta { parts.push("Meta".into()); }
-    parts.push(key);
-    parts.join("+")
-}

@@ -63,7 +63,7 @@ pub fn run(which: &str) {
             instance::signal("pause");
             let _ = eframe::run_native(
                 "kadr-settings",
-                options(&t("Кадр — настройки"), [920.0, 600.0]),
+                options(&t("Кадр — настройки"), [940.0, 700.0]),
                 Box::new(|cc| {
                     setup(&cc.egui_ctx);
                     Ok(Box::new(SettingsApp::new()))
@@ -147,6 +147,13 @@ struct SettingsApp {
     lang: usize,
     hotkey: String,
     capturing: bool,
+    video_on: bool,
+    video_key: String,
+    capturing_video: bool,
+    video_sys: bool,
+    video_mic: bool,
+    video_fps: u32,
+    video_folder: String,
     autostart: bool,
     autostart_was: bool,
     selected: Option<usize>,
@@ -160,7 +167,18 @@ impl SettingsApp {
         let s = Settings::load();
         let lang = i18n::index();
         let auto = system::autostart();
-        SettingsApp { hotkey: s.hotkey_text(), s, lang, capturing: false, autostart: auto, autostart_was: auto, selected: None, edit: None, confirm_delete: None, message: None }
+        SettingsApp {
+            hotkey: s.hotkey_text(),
+            video_on: s.video_hotkey_on(),
+            video_key: s.video_hotkey_text(),
+            capturing_video: false,
+            video_sys: s.video_sys(),
+            video_mic: s.video_mic(),
+            video_fps: s.video_fps(),
+            video_folder: s.video_folder(),
+            s,
+            lang,
+            capturing: false, autostart: auto, autostart_was: auto, selected: None, edit: None, confirm_delete: None, message: None }
     }
 
     fn unique_name(&self, name: &str, skip: Option<usize>) -> String {
@@ -205,6 +223,16 @@ impl SettingsApp {
             self.message = Some(f("Сочетание «{0}» мешало бы печатать. Добавь Ctrl, Alt или Shift (например Shift+PageUp) или возьми F1–F12, PrtScn, Pause, Insert, PageUp.", &[&self.hotkey]));
             return;
         }
+        if cfg!(windows) {
+            if self.video_on && self.s.hook_print_screen && parts(&self.video_key) == parts(&self.hotkey) {
+                self.message = Some(t("Для снимка и для видео нужны разные сочетания клавиш."));
+                return;
+            }
+            self.s.set_video_hotkey(self.video_on, &self.video_key);
+            self.s.set_video_sound(self.video_sys, self.video_mic);
+            self.s.extra.insert("VideoFps".into(), Value::from(self.video_fps));
+            self.s.extra.insert("VideoFolder".into(), Value::String(self.video_folder.trim().to_string()));
+        }
         self.s.set_hotkey(&self.hotkey);
         self.s.language = i18n::codes()[self.lang].to_string();
         self.s.save();
@@ -229,41 +257,8 @@ impl SettingsApp {
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.s.hook_print_screen, t("Снимок по сочетанию клавиш:"));
-                let label = if self.capturing { format!("{}…", t("Нажми")) } else { self.hotkey.clone() };
-                let b = ui.add_enabled(self.s.hook_print_screen, egui::Button::new(RichText::new(label).monospace()).selected(self.capturing).min_size(egui::vec2(140.0, 0.0)));
-                if b.clicked() {
-                    self.capturing = !self.capturing;
-                }
+                key_field(ui, self.s.hook_print_screen, &mut self.capturing, &mut self.hotkey);
             });
-            if self.capturing {
-                ui.input(|i| {
-                    for ev in &i.events {
-                        if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
-                            if *key == egui::Key::Escape {
-                                self.capturing = false;
-                            } else if let Some(name) = key_name(*key) {
-                                let mut p: Vec<&str> = Vec::new();
-                                // "Ctrl" is ⌘ on a Mac, like in the Qt version
-                                if if cfg!(target_os = "macos") { modifiers.mac_cmd } else { modifiers.ctrl } {
-                                    p.push("Ctrl");
-                                }
-                                if modifiers.alt {
-                                    p.push("Alt");
-                                }
-                                if modifiers.shift {
-                                    p.push("Shift");
-                                }
-                                if cfg!(target_os = "macos") && modifiers.ctrl {
-                                    p.push("Meta");
-                                }
-                                p.push(&name);
-                                self.hotkey = p.join("+");
-                                self.capturing = false;
-                            }
-                        }
-                    }
-                });
-            }
             hint(ui, &t("Щёлкни в поле и нажми нужное сочетание, например Shift+PageUp. Пока открыто это окно, сочетание не срабатывает."));
             let auto = if cfg!(windows) { t("Запускать Кадр вместе с Windows") } else { t("Запускать Кадр вместе с системой") };
             ui.checkbox(&mut self.autostart, auto);
@@ -272,6 +267,44 @@ impl SettingsApp {
             if ui.checkbox(&mut auto, t("Обновляться автоматически")).changed() {
                 self.s.extra.insert("AutoUpdate".into(), Value::Bool(auto));
             }
+        });
+    }
+
+    /// Windows only for now: the Rust version records videos there.
+    fn video(&mut self, ui: &mut egui::Ui) {
+        if !cfg!(windows) {
+            return;
+        }
+        group(ui, &t("Запись видео"), |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.video_on, t("Начать и остановить:"));
+                key_field(ui, self.video_on, &mut self.capturing_video, &mut self.video_key);
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Звук:"));
+                ui.checkbox(&mut self.video_sys, t("Звук компьютера"));
+                ui.checkbox(&mut self.video_mic, t("Микрофон"));
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Кадров в секунду:"));
+                egui::ComboBox::from_id_salt("fps").selected_text(self.video_fps.to_string()).show_ui(ui, |ui| {
+                    for n in [15u32, 30, 60] {
+                        ui.selectable_value(&mut self.video_fps, n, n.to_string());
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Папка:"));
+                let browse = t("Обзор…");
+                let bw = ui.fonts_mut(|fo| fo.layout_no_wrap(browse.clone(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x) + 32.0;
+                ui.add(egui::TextEdit::singleline(&mut self.video_folder).desired_width(ui.available_width() - bw));
+                if ui.button(browse).clicked() {
+                    if let Some(d) = rfd::FileDialog::new().set_title(t("Куда сохранять видео")).set_directory(&self.video_folder).pick_folder() {
+                        self.video_folder = d.to_string_lossy().to_string();
+                    }
+                }
+            });
+            hint(ui, &t("Видео сохраняется в MP4. Звук и микрофон можно включить и перед записью, на панели выбора области."));
         });
     }
 
@@ -517,6 +550,7 @@ impl eframe::App for SettingsApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.columns(2, |cols| {
                     self.uploading(&mut cols[0]);
+                    self.video(&mut cols[0]);
                     self.saving(&mut cols[1]);
                     self.general(&mut cols[1]);
                 });
@@ -557,6 +591,45 @@ impl eframe::App for SettingsApp {
             });
         }
     }
+}
+
+/// A button that shows a hotkey; click it, then press the new keys (Esc keeps the old ones).
+fn key_field(ui: &mut egui::Ui, enabled: bool, capturing: &mut bool, text: &mut String) {
+    let label = if *capturing { format!("{}…", t("Нажми")) } else { text.clone() };
+    let b = ui.add_enabled(enabled, egui::Button::new(RichText::new(label).monospace()).selected(*capturing).min_size(egui::vec2(140.0, 0.0)));
+    if b.clicked() {
+        *capturing = !*capturing;
+    }
+    if !*capturing {
+        return;
+    }
+    ui.input(|i| {
+        for ev in &i.events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                if *key == egui::Key::Escape {
+                    *capturing = false;
+                } else if let Some(name) = key_name(*key) {
+                    let mut p: Vec<&str> = Vec::new();
+                    // "Ctrl" is ⌘ on a Mac, like in the Qt version
+                    if if cfg!(target_os = "macos") { modifiers.mac_cmd } else { modifiers.ctrl } {
+                        p.push("Ctrl");
+                    }
+                    if modifiers.alt {
+                        p.push("Alt");
+                    }
+                    if modifiers.shift {
+                        p.push("Shift");
+                    }
+                    if cfg!(target_os = "macos") && modifiers.ctrl {
+                        p.push("Meta");
+                    }
+                    p.push(&name);
+                    *text = p.join("+");
+                    *capturing = false;
+                }
+            }
+        }
+    });
 }
 
 /// "Shift+PgUp" → (ctrl, alt, shift, meta, "PgUp").

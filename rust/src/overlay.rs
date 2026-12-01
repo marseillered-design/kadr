@@ -44,6 +44,8 @@ pub enum Outcome {
     Cancel,
     /// The cropped picture and what to do with it: "copy", "save" or "upload".
     Done(image::RgbaImage, &'static str),
+    /// Video mode: record this area (screen pixels: x, y, w, h) with or without the computer's sound and the mic.
+    Record { area: (i32, i32, i32, i32), sys: bool, mic: bool },
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -72,6 +74,9 @@ enum Btn {
     Copy,
     Save,
     Close,
+    Record,
+    Sound,
+    Mic,
 }
 
 /// The drawing colour and size the overlay starts with (from settings) and ends with (saved back).
@@ -107,6 +112,8 @@ pub struct Overlay {
     pub dest: String,
     pub outcome: Option<Outcome>,
     pub pen: Pen,
+    /// Video mode: (computer sound, microphone) switches; None = a screenshot.
+    pub video: Option<(bool, bool)>,
     tool: Option<Tool>,
     palette_open: bool,
     shapes: Vec<Shape>,
@@ -123,7 +130,7 @@ const DIM: u8 = 115;
 const ACCENT: (u8, u8, u8) = (30, 136, 229);
 
 impl Overlay {
-    pub fn open(el: &ActiveEventLoop, shots: Vec<Shot>, windows: Vec<WinRect>, dest: String, pen: Pen) -> Result<Overlay, String> {
+    pub fn open(el: &ActiveEventLoop, shots: Vec<Shot>, windows: Vec<WinRect>, dest: String, pen: Pen, video: Option<(bool, bool)>) -> Result<Overlay, String> {
         let mut wins = Vec::new();
         for s in &shots {
             let mut attrs = Window::default_attributes()
@@ -160,7 +167,7 @@ impl Overlay {
             shots, windows, wins, active: 0, sel: None, mode: Mode::Idle, down: (0.0, 0.0),
             sel_down: R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, dragged: false, mouse: (-1000.0, -1000.0), mouse_win: 0,
             hover_win: None, down_win: None, hover_btn: None, mods: ModifiersState::empty(), dest, outcome: None,
-            pen, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
+            pen, video, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
             last_click: None, mask: None,
         };
         for w in &ov.wins {
@@ -245,7 +252,7 @@ impl Overlay {
         let mon = self.screen(self.active);
 
         // the action bar under the selection (above it, or inside, when there is no room)
-        let actions = [Btn::Upload, Btn::Copy, Btn::Save, Btn::Close];
+        let actions: &[Btn] = if self.video.is_some() { &[Btn::Record, Btn::Sound, Btn::Mic, Btn::Close] } else { &[Btn::Upload, Btn::Copy, Btn::Save, Btn::Close] };
         let (aw, ah) = (actions.len() as f32 * bs + 2.0 * pad, bs + 2.0 * pad);
         let mut ay = s.y + s.h + gap;
         if ay + ah > mon.h - gap {
@@ -256,6 +263,15 @@ impl Overlay {
         }
         let ax = (s.x + s.w - aw).clamp(gap, (mon.w - aw - gap).max(gap));
         let abar = R { x: ax, y: ay, w: aw, h: ah };
+        if self.video.is_some() {
+            // video: no drawing tools, just the action bar
+            out.bars.push(R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+            out.bars.push(abar);
+            for (n, b) in actions.iter().enumerate() {
+                out.btns.push((*b, R { x: abar.x + pad + n as f32 * bs, y: abar.y + pad, w: bs, h: bs }));
+            }
+            return out;
+        }
 
         // the tools to the right of the selection (left, or inside, when there is no room), bottoms aligned
         let mut tools: Vec<Btn> = TOOLS.iter().map(|t| Btn::Tool(*t)).collect();
@@ -448,7 +464,11 @@ impl Overlay {
                 let now = Instant::now();
                 if self.last_click.map(|t| now - t < Duration::from_millis(450)).unwrap_or(false) {
                     self.mode = Mode::Idle;
-                    self.finish("copy");
+                    if self.video.is_some() {
+                        self.record();
+                    } else {
+                        self.finish("copy");
+                    }
                     return;
                 }
                 self.last_click = Some(now);
@@ -599,6 +619,19 @@ impl Overlay {
             PhysicalKey::Code(c) => Some(c),
             _ => None,
         };
+        if self.video.is_some() {
+            match ev.logical_key.as_ref() {
+                Key::Named(NamedKey::Escape) => self.finish_cancel(),
+                Key::Named(NamedKey::Enter) => self.record(),
+                _ if ctrl && code == Some(KeyCode::KeyA) => {
+                    self.active = self.mouse_win;
+                    self.sel = Some(self.screen(self.active));
+                    self.redraw_all();
+                }
+                _ => {}
+            }
+            return;
+        }
         // letters by their place on the keyboard, so they work in any layout
         if ctrl {
             match code {
@@ -665,6 +698,17 @@ impl Overlay {
 
     fn press(&mut self, b: Btn) {
         match b {
+            Btn::Record => self.record(),
+            Btn::Sound | Btn::Mic => {
+                if let Some((sys, mic)) = self.video.as_mut() {
+                    if b == Btn::Sound {
+                        *sys = !*sys;
+                    } else {
+                        *mic = !*mic;
+                    }
+                }
+                self.redraw_all();
+            }
             Btn::Tool(tl) => {
                 self.commit_text();
                 self.tool = if self.tool == Some(tl) { None } else { Some(tl) };
@@ -721,6 +765,15 @@ impl Overlay {
             }
         }
         self.outcome = Some(Outcome::Done(out, action));
+        self.close();
+    }
+
+    /// Video mode: the selection in screen pixels goes to the recorder.
+    fn record(&mut self) {
+        let (Some(s), Some((sys, mic))) = (self.sel, self.video) else { return };
+        let shot = &self.shots[self.active];
+        let area = (shot.x + s.x.round() as i32, shot.y + s.y.round() as i32, s.w.round().max(2.0) as i32, s.h.round().max(2.0) as i32);
+        self.outcome = Some(Outcome::Record { area, sys, mic });
         self.close();
     }
 
@@ -792,7 +845,7 @@ impl Overlay {
             }
             label(fr, font, s.x, s.y, &format!("{} × {}", s.w.round() as i32, s.h.round() as i32), rgba(20, 20, 20, 200), k);
         } else if i == self.mouse_win {
-            let text = t("Выдели область мышью или щёлкни по окну · Esc — отмена");
+            let text = if self.video.is_some() { t("Выдели область для видео или щёлкни по окну · Esc — отмена") } else { t("Выдели область мышью или щёлкни по окну · Esc — отмена") };
             let px = 13.0 * k;
             let tw = font.width(&text, px) + 28.0 * k;
             let (hx, hy) = ((w as f32 - tw) / 2.0, 40.0 * k);
@@ -800,6 +853,9 @@ impl Overlay {
             font.draw(fr, &text, hx + 14.0 * k, hy + 27.0 * k, px, rgba(255, 255, 255, 255));
         }
         for (n, b) in lay.bars.iter().enumerate() {
+            if b.w <= 0.0 {
+                continue;
+            }
             let r = if n == 2 { 7.0 * k } else { 8.0 * k };
             gfx::fill_round(fr, b.x - 1.0, b.y + 2.0, b.w + 2.0, b.h + 2.0, r + 1.0, rgba(0, 0, 0, 60));
             gfx::fill_round(fr, b.x, b.y, b.w, b.h, r, rgba(250, 251, 252, 255));
@@ -841,6 +897,19 @@ impl Overlay {
                 Btn::Copy => gfx::icon(fr, "copy", cx, cy, ink),
                 Btn::Save => gfx::icon(fr, "save", cx, cy, ink),
                 Btn::Close => gfx::icon(fr, "close", cx, cy, ink),
+                Btn::Record => {
+                    gfx::circle(fr, cx, cy, 8.0 * k, rgba(229, 57, 53, 255));
+                    gfx::circle(fr, cx, cy, 3.0 * k, rgba(255, 255, 255, 230));
+                }
+                Btn::Sound | Btn::Mic => {
+                    let (sys, mic) = self.video.unwrap_or((false, false));
+                    let on = if *btn == Btn::Sound { sys } else { mic };
+                    let c = if on { ink } else { rgba(150, 150, 155, 255) };
+                    gfx::icon(fr, if *btn == Btn::Sound { "speaker" } else { "mic" }, cx, cy, c);
+                    if !on {
+                        gfx::line(fr, cx - 9.0, cy + 9.0, cx + 9.0, cy - 9.0, rgba(229, 57, 53, 255), 2.0);
+                    }
+                }
             }
         }
         // the tip of the button under the cursor: beside a tool, under an action
@@ -854,6 +923,9 @@ impl Overlay {
                 Btn::Copy => t("Копировать (Ctrl+C)"),
                 Btn::Save => t("Сохранить (Ctrl+S)"),
                 Btn::Close => t("Закрыть (Esc)"),
+                Btn::Record => t("Начать запись (Enter)"),
+                Btn::Sound => t(if self.video.map(|v| v.0).unwrap_or(false) { "Звук компьютера: вкл." } else { "Звук компьютера: выкл." }),
+                Btn::Mic => t(if self.video.map(|v| v.1).unwrap_or(false) { "Микрофон: вкл." } else { "Микрофон: выкл." }),
             };
             if !tip.is_empty() {
                 let px = 12.0 * k;

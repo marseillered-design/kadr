@@ -35,6 +35,7 @@ pub struct Area {
 }
 
 /// What a finished (or broken) recording left.
+#[derive(Debug)]
 pub struct Result {
     pub path: PathBuf,
     pub error: Option<String>,
@@ -78,7 +79,6 @@ impl Shared {
 }
 
 pub struct Recorder {
-    pub area: Area,
     pub path: PathBuf,
     pub sys_on: bool,
     pub mic_on: bool,
@@ -150,7 +150,7 @@ impl Recorder {
             })
             .map_err(|e| e.to_string())?;
         match rx.recv() {
-            Ok(Ok((sys_on, mic_on))) => Ok(Recorder { area, path, sys_on, mic_on, shared, thread: Some(thread) }),
+            Ok(Ok((sys_on, mic_on))) => Ok(Recorder { path, sys_on, mic_on, shared, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 let _ = std::fs::remove_file(&path);
@@ -185,10 +185,6 @@ impl Recorder {
     /// Broke by itself (disk full, encoder error)?
     pub fn failed(&self) -> bool {
         self.shared.error.lock().unwrap().is_some()
-    }
-
-    pub fn bytes(&self) -> u64 {
-        std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
     }
 
     /// (frames, of them skipped as unchanged)
@@ -422,7 +418,12 @@ fn video_loop(sh: &Shared, w: &Mp4Writer, area: Area, out: (i32, i32), fps: u32)
         let mut pointer = Pointer::default();
         // the card's picture of the desktop without the pointer, kept between frames (it only sends changes)
         let mut dup = if std::env::var("KADR_GDI").as_deref() == Ok("1") { None } else { DesktopDup::create(area) };
-        let mut clean = dup.as_ref().map(|d| d.first.clone());
+        let gdi_picture = |g: &mut Dib| {
+            let _ = BitBlt(g.dc, 0, 0, area.w, area.h, Some(screen), area.x, area.y, SRCCOPY);
+            let _ = GdiFlush();
+            g.data().to_vec()
+        };
+        let mut clean = if dup.is_some() { Some(gdi_picture(&mut grab)) } else { None };
         {
             let mut c = sh.clock.lock().unwrap();
             c.since = Some(Instant::now());
@@ -445,7 +446,7 @@ fn video_loop(sh: &Shared, w: &Mp4Writer, area: Area, out: (i32, i32), fps: u32)
             if lost {
                 // the desktop changed mode or went to a secure screen: start again, or fall back to BitBlt
                 dup = DesktopDup::create(area);
-                clean = dup.as_ref().map(|d| d.first.clone());
+                clean = if dup.is_some() { Some(gdi_picture(&mut grab)) } else { None };
             }
             match &clean {
                 Some(c) => grab.data_mut().copy_from_slice(c),
@@ -516,8 +517,8 @@ struct DesktopDup {
     staging: ID3D11Texture2D,
     area: Area,
     box_xy: (u32, u32),
-    have: bool,
-    first: Vec<u8>,
+    /// AcquireNextFrame has worked at least once.
+    works: bool,
 }
 
 impl DesktopDup {
@@ -565,23 +566,21 @@ impl DesktopDup {
                         staging: staging?,
                         area,
                         box_xy: ((area.x - m.left) as u32, (area.y - m.top) as u32),
-                        have: false,
-                        first: vec![0; (area.w * area.h * 4) as usize],
+                        works: false,
                     };
-                    // the first picture (the whole desktop as it is now); none within a second = do not use this
-                    let mut first = std::mem::take(&mut d.first);
+                    // the card must answer within a second, or this is not used
+                    let mut scratch = vec![0u8; (area.w * area.h * 4) as usize];
                     for _ in 0..10 {
                         let mut lost = false;
-                        d.grab(&mut first, &mut lost, 100);
+                        d.grab(&mut scratch, &mut lost, 100);
                         if lost {
                             return None;
                         }
-                        if d.have {
+                        if d.works {
                             break;
                         }
                     }
-                    d.first = first;
-                    return if d.have { Some(d) } else { None };
+                    return if d.works { Some(d) } else { None };
                 }
             }
             None
@@ -599,7 +598,9 @@ impl DesktopDup {
                 }
                 return;
             }
-            let changed = info.LastPresentTime != 0 || !self.have; // 0 = only the pointer moved
+            self.works = true;
+            // 0 = nothing new was shown (only the pointer moved, or the very first, possibly empty, frame)
+            let changed = info.LastPresentTime != 0;
             if changed {
                 if let Some(tex) = res.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
                     let b = D3D11_BOX { left: self.box_xy.0, top: self.box_xy.1, front: 0, right: self.box_xy.0 + self.area.w as u32, bottom: self.box_xy.1 + self.area.h as u32, back: 1 };
@@ -621,7 +622,6 @@ impl DesktopDup {
                 dst[y * row..(y + 1) * row].copy_from_slice(src);
             }
             self.context.Unmap(&self.staging, 0);
-            self.have = true;
         }
     }
 }
@@ -756,4 +756,54 @@ pub fn hide_from_capture(hwnd: isize) {
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(windows::Win32::Foundation::HWND(hwnd as *mut _), windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE);
     }
+}
+
+/// Build check: decodes the file with Media Foundation and reports its size, length, sound and how bright the
+/// frames are (a black or frozen video shows here). Used by `--video-check file.mp4`.
+pub fn check(path: &std::path::Path) -> std::result::Result<String, String> {
+    let r = (|| -> windows::core::Result<String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.unwrap();
+            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?; // let it convert to RGB32
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
+            let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let has_audio = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32).is_ok();
+            let want = media_type(MFMediaType_Video, MFVideoFormat_RGB32)?;
+            reader.SetCurrentMediaType(video, None, &want)?;
+            let size = reader.GetCurrentMediaType(video)?.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (w, h) = ((size >> 32) as usize, (size & 0xFFFF_FFFF) as usize);
+            let mut frames = 0;
+            let mut last_t = 0i64;
+            let mut levels: Vec<String> = Vec::new();
+            loop {
+                let mut flags = 0u32;
+                let mut t = 0i64;
+                let mut sample = None;
+                reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut t), Some(&mut sample))?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+                let Some(sample) = sample else { continue };
+                frames += 1;
+                last_t = t;
+                if frames == 1 || frames % 30 == 0 {
+                    let buf = sample.ConvertToContiguousBuffer()?;
+                    let mut p: *mut u8 = std::ptr::null_mut();
+                    let mut len = 0u32;
+                    buf.Lock(&mut p, None, Some(&mut len))?;
+                    let data = std::slice::from_raw_parts(p, (len as usize).min(w * h * 4));
+                    let sum: u64 = data.chunks_exact(4).step_by(7).map(|px| px[0] as u64 + px[1] as u64 + px[2] as u64).sum();
+                    let n = (data.len() / 4 / 7).max(1) as u64;
+                    buf.Unlock()?;
+                    levels.push(format!("{:.1}s:{}", t as f64 / 1e7, sum / n / 3));
+                }
+            }
+            Ok(format!("SIZE={w}x{h} FRAMES={frames} LAST={:.2}s AUDIO={has_audio} BRIGHTNESS={}", last_t as f64 / 1e7, levels.join(",")))
+        }
+    })();
+    r.map_err(|e| e.message().to_string())
 }

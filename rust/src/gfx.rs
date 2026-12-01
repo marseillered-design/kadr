@@ -228,6 +228,35 @@ pub fn icon(pm: &mut Pixmap, name: &str, cx: f32, cy: f32, ink: Color) {
             line(pm, cx - u * 0.8, cy - u * 0.8, cx + u * 0.8, cy + u * 0.8, ink, 1.8);
             line(pm, cx + u * 0.8, cy - u * 0.8, cx - u * 0.8, cy + u * 0.8, ink, 1.8);
         }
+        "speaker" => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - u, cy - u * 0.35);
+            pb.line_to(cx - u * 0.45, cy - u * 0.35);
+            pb.line_to(cx + u * 0.15, cy - u * 0.9);
+            pb.line_to(cx + u * 0.15, cy + u * 0.9);
+            pb.line_to(cx - u * 0.45, cy + u * 0.35);
+            pb.line_to(cx - u, cy + u * 0.35);
+            pb.close();
+            stroke_path(pm, pb, ink, 1.6);
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx + u * 0.5, cy - u * 0.45);
+            pb.quad_to(cx + u * 0.85, cy, cx + u * 0.5, cy + u * 0.45);
+            stroke_path(pm, pb, ink, 1.6);
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx + u * 0.75, cy - u * 0.8);
+            pb.quad_to(cx + u * 1.3, cy, cx + u * 0.75, cy + u * 0.8);
+            stroke_path(pm, pb, ink, 1.6);
+        }
+        "mic" => {
+            stroke_round(pm, cx - u * 0.35, cy - u, u * 0.7, u * 1.25, u * 0.35, ink, 1.6);
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - u * 0.7, cy - u * 0.05);
+            pb.quad_to(cx - u * 0.7, cy + u * 0.65, cx, cy + u * 0.65);
+            pb.quad_to(cx + u * 0.7, cy + u * 0.65, cx + u * 0.7, cy - u * 0.05);
+            stroke_path(pm, pb, ink, 1.6);
+            line(pm, cx, cy + u * 0.65, cx, cy + u, ink, 1.6);
+            line(pm, cx - u * 0.4, cy + u, cx + u * 0.4, cy + u, ink, 1.6);
+        }
         "undo" => {
             let mut pb = PathBuilder::new();
             pb.move_to(cx - u * 0.6, cy - u * 0.35);

@@ -176,85 +176,77 @@ impl Settings {
         self.extra.insert("PenSize".into(), Value::from(size));
     }
 
-    /// Stores a hotkey like "Ctrl+Shift+A" in the form this file already uses (the C# version reads only its
-    /// Keys number, so on Windows it stays a number).
+    /// Stores the screenshot hotkey ("Ctrl+Shift+A") in the form this file already uses.
     pub fn set_hotkey(&mut self, text: &str) {
-        if !matches!(self.hotkey, Value::Number(_)) {
-            self.hotkey = Value::String(text.to_string());
-            return;
-        }
-        let mut parts: Vec<&str> = text.split('+').map(|p| p.trim()).collect();
-        let key = parts.pop().unwrap_or("PgUp");
-        let has = |n: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(n));
-        let code: i64 = match key.to_lowercase().as_str() {
-            "pgup" => 0x21,
-            "pgdown" => 0x22,
-            "end" => 0x23,
-            "home" => 0x24,
-            "print" => 0x2C,
-            "ins" => 0x2D,
-            "pause" => 0x13,
-            "scrolllock" => 0x91,
-            k if k.len() > 1 && k.starts_with('f') => 0x6F + k[1..].parse::<i64>().unwrap_or(1),
-            k if k.len() == 1 => k.to_ascii_uppercase().chars().next().unwrap_or('A') as i64,
-            _ => 0x21,
-        };
-        let mut v = code;
-        if has("Shift") {
-            v |= 0x10000;
-        }
-        if has("Ctrl") {
-            v |= 0x20000;
-        }
-        if has("Alt") {
-            v |= 0x40000;
-        }
-        self.hotkey = Value::from(v);
+        self.hotkey = key_value(&self.hotkey, text);
     }
 
     /// The hotkey as text, e.g. "Shift+PgUp".
     pub fn hotkey_text(&self) -> String {
-        let (ctrl, alt, shift, meta, key) = self.hotkey_parts();
-        let mut parts: Vec<String> = Vec::new();
-        for (on, n) in [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (meta, "Meta")] {
-            if on {
-                parts.push(n.into());
-            }
-        }
-        parts.push(key);
-        parts.join("+")
+        key_text(&self.hotkey, "PgUp")
     }
 
-    /// (modifiers, key) of the screenshot hotkey, from either stored form.
+    /// (ctrl, alt, shift, meta, key) of the screenshot hotkey, from either stored form.
     pub fn hotkey_parts(&self) -> (bool, bool, bool, bool, String) {
-        match &self.hotkey {
-            Value::Number(n) => {
-                // System.Windows.Forms.Keys: key code in the low 16 bits, Shift 0x10000, Control 0x20000, Alt 0x40000
-                let v = n.as_i64().unwrap_or(0);
-                let code = (v & 0xFFFF) as u32;
-                let key = match code {
-                    0x21 => "PgUp".to_string(),
-                    0x22 => "PgDown".into(),
-                    0x2C => "Print".into(),
-                    0x23 => "End".into(),
-                    0x24 => "Home".into(),
-                    0x2D => "Ins".into(),
-                    0x13 => "Pause".into(),
-                    0x91 => "ScrollLock".into(),
-                    0x70..=0x87 => format!("F{}", code - 0x6F),
-                    0x30..=0x39 | 0x41..=0x5A => char::from_u32(code).map(|c| c.to_string()).unwrap_or_default(),
-                    _ => "PgUp".into(),
-                };
-                (v & 0x20000 != 0, v & 0x40000 != 0, v & 0x10000 != 0, false, key)
-            }
-            Value::String(s) => {
-                let mut parts: Vec<&str> = s.split('+').map(|p| p.trim()).collect();
-                let key = parts.pop().unwrap_or("PgUp").to_string();
-                let has = |n: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(n));
-                (has("Ctrl"), has("Alt"), has("Shift"), has("Meta"), key)
-            }
-            _ => (false, false, true, false, "PgUp".into()),
+        key_parts(&self.hotkey, "PgUp")
+    }
+
+    // ---- video (the same fields as the C# and Qt versions) ----
+
+    fn video_value(&self) -> Value {
+        self.extra.get("VideoHotkey").cloned().unwrap_or_else(|| {
+            // Shift+PageDown, stored the way this file stores the screenshot key
+            if matches!(self.hotkey, Value::Number(_)) { Value::from(0x10000 | 0x22) } else { Value::String("Shift+PgDown".into()) }
+        })
+    }
+
+    pub fn video_hotkey_on(&self) -> bool {
+        self.extra.get("VideoHotkeyOn").and_then(|v| v.as_bool()).unwrap_or(self.hook_print_screen)
+    }
+
+    pub fn video_hotkey_text(&self) -> String {
+        key_text(&self.video_value(), "PgDown")
+    }
+
+    pub fn video_hotkey_parts(&self) -> (bool, bool, bool, bool, String) {
+        key_parts(&self.video_value(), "PgDown")
+    }
+
+    pub fn set_video_hotkey(&mut self, on: bool, text: &str) {
+        let v = key_value(&self.video_value(), text);
+        self.extra.insert("VideoHotkey".into(), v);
+        self.extra.insert("VideoHotkeyOn".into(), Value::Bool(on));
+    }
+
+    pub fn video_sys(&self) -> bool {
+        self.extra.get("VideoSysAudio").and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+
+    pub fn video_mic(&self) -> bool {
+        self.extra.get("VideoMic").and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    pub fn set_video_sound(&mut self, sys: bool, mic: bool) {
+        self.extra.insert("VideoSysAudio".into(), Value::Bool(sys));
+        self.extra.insert("VideoMic".into(), Value::Bool(mic));
+    }
+
+    /// 15, 30 or 60.
+    pub fn video_fps(&self) -> u32 {
+        match self.extra.get("VideoFps").and_then(|v| v.as_u64()) {
+            Some(15) => 15,
+            Some(60) => 60,
+            _ => 30,
         }
+    }
+
+    pub fn video_folder(&self) -> String {
+        self.extra
+            .get("VideoFolder")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| dirs::video_dir().unwrap_or_else(|| PathBuf::from(".")).join(crate::i18n::t("Кадр")).to_string_lossy().into())
     }
 }
 
@@ -275,4 +267,82 @@ fn color_of(v: &Value) -> Option<(u8, u8, u8)> {
         }
         _ => None,
     }
+}
+
+/// A hotkey value for this file: the C# version reads only its Keys number, so a number stays a number.
+fn key_value(current: &Value, text: &str) -> Value {
+    if !matches!(current, Value::Number(_)) {
+        return Value::String(text.to_string());
+    }
+    let mut parts: Vec<&str> = text.split('+').map(|p| p.trim()).collect();
+    let key = parts.pop().unwrap_or("PgUp");
+    let has = |n: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(n));
+    let code: i64 = match key.to_lowercase().as_str() {
+        "pgup" => 0x21,
+        "pgdown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "print" => 0x2C,
+        "ins" => 0x2D,
+        "pause" => 0x13,
+        "scrolllock" => 0x91,
+        k if k.len() > 1 && k.starts_with('f') => 0x6F + k[1..].parse::<i64>().unwrap_or(1),
+        k if k.len() == 1 => k.to_ascii_uppercase().chars().next().unwrap_or('A') as i64,
+        _ => 0x21,
+    };
+    let mut v = code;
+    if has("Shift") {
+        v |= 0x10000;
+    }
+    if has("Ctrl") {
+        v |= 0x20000;
+    }
+    if has("Alt") {
+        v |= 0x40000;
+    }
+    Value::from(v)
+}
+
+/// (ctrl, alt, shift, meta, key) from a Keys number (C#) or text like "Shift+PgUp" (Qt and this version).
+fn key_parts(v: &Value, fallback: &str) -> (bool, bool, bool, bool, String) {
+    match v {
+        Value::Number(n) => {
+            // System.Windows.Forms.Keys: key code in the low 16 bits, Shift 0x10000, Control 0x20000, Alt 0x40000
+            let v = n.as_i64().unwrap_or(0);
+            let code = (v & 0xFFFF) as u32;
+            let key = match code {
+                0x21 => "PgUp".to_string(),
+                0x22 => "PgDown".into(),
+                0x2C => "Print".into(),
+                0x23 => "End".into(),
+                0x24 => "Home".into(),
+                0x2D => "Ins".into(),
+                0x13 => "Pause".into(),
+                0x91 => "ScrollLock".into(),
+                0x70..=0x87 => format!("F{}", code - 0x6F),
+                0x30..=0x39 | 0x41..=0x5A => char::from_u32(code).map(|c| c.to_string()).unwrap_or_default(),
+                _ => fallback.into(),
+            };
+            (v & 0x20000 != 0, v & 0x40000 != 0, v & 0x10000 != 0, false, key)
+        }
+        Value::String(s) => {
+            let mut parts: Vec<&str> = s.split('+').map(|p| p.trim()).collect();
+            let key = parts.pop().unwrap_or(fallback).to_string();
+            let has = |n: &str| parts.iter().any(|p| p.eq_ignore_ascii_case(n));
+            (has("Ctrl"), has("Alt"), has("Shift"), has("Meta"), key)
+        }
+        _ => (false, false, true, false, fallback.into()),
+    }
+}
+
+fn key_text(v: &Value, fallback: &str) -> String {
+    let (ctrl, alt, shift, meta, key) = key_parts(v, fallback);
+    let mut parts: Vec<String> = Vec::new();
+    for (on, n) in [(ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift"), (meta, "Meta")] {
+        if on {
+            parts.push(n.into());
+        }
+    }
+    parts.push(key);
+    parts.join("+")
 }
