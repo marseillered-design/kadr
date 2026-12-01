@@ -224,6 +224,12 @@ pub fn icon(pm: &mut Pixmap, name: &str, cx: f32, cy: f32, ink: Color) {
             stroke_round(pm, cx - u + 3.5, cy - u, 2.0 * u - 7.0, 5.0, 0.5, ink, 1.6);
             stroke_round(pm, cx - u + 3.0, cy + 1.5, 2.0 * u - 6.0, u - 1.5, 0.5, ink, 1.6);
         }
+        "print" => {
+            stroke_round(pm, cx - u * 0.55, cy - u, u * 1.1, u * 0.7, 0.5, ink, 1.6);
+            stroke_round(pm, cx - u, cy - u * 0.3, 2.0 * u, u * 1.0, 2.0, ink, 1.6);
+            fill_rect(pm, cx - u * 0.55, cy + u * 0.35, u * 1.1, u * 0.7, rgba(255, 255, 255, 255));
+            stroke_round(pm, cx - u * 0.55, cy + u * 0.35, u * 1.1, u * 0.7, 0.5, ink, 1.6);
+        }
         "close" => {
             line(pm, cx - u * 0.8, cy - u * 0.8, cx + u * 0.8, cy + u * 0.8, ink, 1.8);
             line(pm, cx + u * 0.8, cy - u * 0.8, cx - u * 0.8, cy + u * 0.8, ink, 1.8);

@@ -13,8 +13,13 @@ use winit::window::{CursorIcon, Window, WindowId, WindowLevel};
 
 use crate::gfx::{self, rgba};
 
+#[derive(Clone)]
 pub enum Click {
     Open(String),
+    /// Copies the text (a link).
+    Copy(String),
+    /// Shows the file in its folder.
+    Reveal(String),
     /// Tells the app (e.g. "update-install").
     Command(String),
     None,
@@ -29,6 +34,8 @@ pub struct Toast {
     error: bool,
     busy: bool,
     pub click: Click,
+    /// Small buttons on the right (icon name, what it does), e.g. copy the link, show in folder.
+    pub buttons: Vec<(&'static str, Click)>,
     pub until: Instant,
     k: f32,
     mouse: (f32, f32),
@@ -68,7 +75,7 @@ impl Toast {
         let thumb = thumb.and_then(|img| fit(img, (88.0 * k) as u32, (64.0 * k) as u32));
         let t = Toast {
             window, surface, title: title.into(), text: text.into(), thumb, error: false, busy,
-            click: Click::None, until: Instant::now() + Duration::from_secs(if busy { 3600 } else { 6 }), k, mouse: (0.0, 0.0), closed: false, id,
+            click: Click::None, buttons: Vec::new(), until: Instant::now() + Duration::from_secs(if busy { 3600 } else { 6 }), k, mouse: (0.0, 0.0), closed: false, id,
         };
         t.window.request_redraw();
         Some(t)
@@ -100,17 +107,31 @@ impl Toast {
             WindowEvent::RedrawRequested => self.paint(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                if !self.buttons.is_empty() {
+                    self.window.request_redraw(); // the button under the mouse lights up
+                }
                 // keep it while the mouse is over it
                 self.until = self.until.max(Instant::now() + Duration::from_millis(1500));
             }
             WindowEvent::MouseInput { state: ElementState::Released, button, .. } => {
                 let close_hit = self.mouse.0 > (W - 30.0) * self.k && self.mouse.1 < 30.0 * self.k;
                 if button == MouseButton::Left && !close_hit {
-                    match &self.click {
+                    let hit = self.button_rects().into_iter().position(|(x, y, w, h)| self.mouse.0 >= x && self.mouse.0 < x + w && self.mouse.1 >= y && self.mouse.1 < y + h);
+                    let click = match hit {
+                        Some(i) => self.buttons[i].1.clone(),
+                        None => self.click.clone(),
+                    };
+                    match click {
                         Click::Open(target) => {
-                            let _ = opener::open(target);
+                            let _ = opener::open(&target);
                         }
-                        Click::Command(c) => cmd = Some(c.clone()),
+                        Click::Copy(text) => {
+                            if let Ok(mut c) = arboard::Clipboard::new() {
+                                let _ = c.set_text(text);
+                            }
+                        }
+                        Click::Reveal(path) => reveal(&path),
+                        Click::Command(c) => cmd = Some(c),
                         Click::None => {}
                     }
                 }
@@ -121,6 +142,14 @@ impl Toast {
             _ => {}
         }
         cmd
+    }
+
+    /// Where the buttons are: bottom right, side by side.
+    fn button_rects(&self) -> Vec<(f32, f32, f32, f32)> {
+        let k = self.k;
+        let bs = 30.0 * k;
+        let n = self.buttons.len() as f32;
+        (0..self.buttons.len()).map(|i| ((W - 8.0) * k - (n - i as f32) * bs, (H - 8.0) * k - bs, bs, bs)).collect()
     }
 
     fn paint(&mut self) {
@@ -144,7 +173,7 @@ impl Toast {
         font.draw(&mut pm, &title, x, 32.0 * k, 14.0 * k, fg);
         // two lines of text at most
         let px = 12.5 * k;
-        let max = w as f32 - 12.0 * k - x;
+        let max = w as f32 - 12.0 * k - x - self.buttons.len() as f32 * 30.0 * k;
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         for word in self.text.split(' ') {
@@ -162,6 +191,13 @@ impl Toast {
             font.draw(&mut pm, &l, x, 56.0 * k + n as f32 * 17.0 * k, px, sub);
         }
         gfx::icon(&mut pm, "close", w as f32 - 17.0 * k, 17.0 * k, rgba(120, 120, 120, 255));
+        for (i, (x, y, bw, bh)) in self.button_rects().into_iter().enumerate() {
+            let over = self.mouse.0 >= x && self.mouse.0 < x + bw && self.mouse.1 >= y && self.mouse.1 < y + bh;
+            if over {
+                gfx::fill_round(&mut pm, x + 2.0 * k, y + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 5.0 * k, rgba(232, 236, 242, 255));
+            }
+            gfx::icon(&mut pm, self.buttons[i].0, x + bw / 2.0, y + bh / 2.0, rgba(60, 60, 66, 255));
+        }
         if self.busy {
             gfx::fill_rect(&mut pm, 0.0, h as f32 - 3.0 * k, w as f32 / 3.0, 3.0 * k, rgba(61, 90, 254, 255));
         }
@@ -183,4 +219,23 @@ fn fit(img: &image::RgbaImage, mw: u32, mh: u32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(w, h)?;
     pm.data_mut().copy_from_slice(small.as_raw());
     Some(pm)
+}
+
+/// Opens the file's folder with the file selected (Explorer, Finder; on Linux the folder).
+pub fn reveal(path: &str) {
+    if cfg!(windows) {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn();
+    } else if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open").args(["-R", path]).spawn();
+    } else if let Some(dir) = std::path::Path::new(path).parent() {
+        let _ = opener::open(dir);
+    }
+}
+
+/// Adds buttons to a notice that is already open.
+pub fn set_buttons(toasts: &mut [Toast], id: u64, buttons: Vec<(&'static str, Click)>) {
+    if let Some(t) = toasts.iter_mut().find(|t| t.id == id) {
+        t.buttons = buttons;
+        t.window.request_redraw();
+    }
 }

@@ -73,6 +73,11 @@ enum Btn {
     Upload,
     Copy,
     Save,
+    Print,
+    /// The small arrow next to Upload: choose where to upload.
+    UpMenu,
+    /// An entry of that list (index into `dests`).
+    Dest(usize),
     Close,
     Record,
     Sound,
@@ -110,6 +115,11 @@ pub struct Overlay {
     hover_btn: Option<Btn>,
     mods: ModifiersState,
     pub dest: String,
+    /// Every place an upload can go (for the list next to Upload); empty = no list.
+    pub dests: Vec<String>,
+    /// Chosen from that list for this picture (else `dest`).
+    pub upload_to: Option<String>,
+    dest_menu: bool,
     pub outcome: Option<Outcome>,
     pub pen: Pen,
     /// Video mode: (computer sound, microphone) switches; None = a screenshot.
@@ -167,7 +177,7 @@ impl Overlay {
             shots, windows, wins, active: 0, sel: None, mode: Mode::Idle, down: (0.0, 0.0),
             sel_down: R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, dragged: false, mouse: (-1000.0, -1000.0), mouse_win: 0,
             hover_win: None, down_win: None, hover_btn: None, mods: ModifiersState::empty(), dest, outcome: None,
-            pen, video, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
+            pen, video, dests: Vec::new(), upload_to: None, dest_menu: false, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
             last_click: None, mask: None,
         };
         for w in &ov.wins {
@@ -179,6 +189,16 @@ impl Overlay {
         }
         ov.active = 0;
         Ok(ov)
+    }
+
+    /// Selects the whole monitor that holds this screen point (the first one when none does).
+    pub fn select_screen_at(&mut self, x: i32, y: i32) {
+        let i = self.shots.iter().position(|s| x >= s.x && y >= s.y && x < s.x + s.w as i32 && y < s.y + s.h as i32).unwrap_or(0);
+        self.active = i;
+        self.mouse_win = i;
+        self.sel = Some(self.screen(i));
+        self.hover_win = None;
+        self.redraw_all();
     }
 
     pub fn owns(&self, id: WindowId) -> Option<usize> {
@@ -252,8 +272,17 @@ impl Overlay {
         let mon = self.screen(self.active);
 
         // the action bar under the selection (above it, or inside, when there is no room)
-        let actions: &[Btn] = if self.video.is_some() { &[Btn::Record, Btn::Sound, Btn::Mic, Btn::Close] } else { &[Btn::Upload, Btn::Copy, Btn::Save, Btn::Close] };
-        let (aw, ah) = (actions.len() as f32 * bs + 2.0 * pad, bs + 2.0 * pad);
+        let with_menu = self.dests.len() > 1;
+        let actions: &[Btn] = if self.video.is_some() {
+            &[Btn::Record, Btn::Sound, Btn::Mic, Btn::Close]
+        } else if with_menu {
+            &[Btn::Upload, Btn::UpMenu, Btn::Copy, Btn::Save, Btn::Print, Btn::Close]
+        } else {
+            &[Btn::Upload, Btn::Copy, Btn::Save, Btn::Print, Btn::Close]
+        };
+        let narrow = 18.0 * k;
+        let bw = |b: &Btn| if *b == Btn::UpMenu { narrow } else { bs };
+        let (aw, ah) = (actions.iter().map(bw).sum::<f32>() + 2.0 * pad, bs + 2.0 * pad);
         let mut ay = s.y + s.h + gap;
         if ay + ah > mon.h - gap {
             ay = s.y - gap - ah;
@@ -296,8 +325,30 @@ impl Overlay {
         for (n, b) in tools.iter().enumerate() {
             out.btns.push((*b, R { x: tbar.x + pad, y: tbar.y + pad + n as f32 * bs, w: bs, h: bs }));
         }
-        for (n, b) in actions.iter().enumerate() {
-            out.btns.push((*b, R { x: abar.x + pad + n as f32 * bs, y: abar.y + pad, w: bs, h: bs }));
+        let mut x = abar.x + pad;
+        for b in actions {
+            out.btns.push((*b, R { x, y: abar.y + pad, w: bw(b), h: bs }));
+            x += bw(b);
+        }
+
+        // where to upload: a list under the action bar (above it when there is no room)
+        if self.dest_menu {
+            let font = gfx::ui_font();
+            let (ih, px) = (30.0 * k, 13.0 * k);
+            let labels: Vec<String> = self.dests.iter().map(|d| f("Загрузить в {0}", &[d])).collect();
+            let hint = t("Свои сервисы добавляются в настройках");
+            let mw = labels.iter().chain(std::iter::once(&hint)).map(|l| font.width(l, px)).fold(0.0, f32::max) + 40.0 * k;
+            let mh = (labels.len() as f32 + 1.0) * ih + 2.0 * pad;
+            let mut my = abar.y + abar.h + 4.0 * k;
+            if my + mh > mon.h - gap {
+                my = abar.y - 4.0 * k - mh;
+            }
+            let mx = (abar.x).clamp(gap, (mon.w - mw - gap).max(gap));
+            let menu = R { x: mx, y: my, w: mw, h: mh };
+            out.bars.push(menu);
+            for i in 0..labels.len() {
+                out.btns.push((Btn::Dest(i), R { x: mx + pad, y: my + pad + i as f32 * ih, w: mw - 2.0 * pad, h: ih }));
+            }
         }
 
         // the colours, in a row beside the colour button
@@ -343,7 +394,23 @@ impl Overlay {
                                 pts.push((x, y));
                             }
                         }
-                        Shape::Line { b, .. } | Shape::Rect { b, .. } | Shape::Hide { b, .. } => *b = (x, y),
+                        Shape::Line { a, b, .. } => {
+                            *b = (x, y);
+                            if self.mods.shift_key() {
+                                let (dx, dy) = (x - a.0, y - a.1);
+                                let len = (dx * dx + dy * dy).sqrt();
+                                let ang = (dy.atan2(dx) / std::f32::consts::FRAC_PI_4).round() * std::f32::consts::FRAC_PI_4;
+                                *b = (a.0 + len * ang.cos(), a.1 + len * ang.sin());
+                            }
+                        }
+                        Shape::Rect { a, b, .. } => {
+                            *b = (x, y);
+                            if self.mods.shift_key() {
+                                let side = (x - a.0).abs().max((y - a.1).abs());
+                                *b = (a.0 + side * (x - a.0).signum(), a.1 + side * (y - a.1).signum());
+                            }
+                        }
+                        Shape::Hide { b, .. } => *b = (x, y),
                         _ => {}
                     }
                 }
@@ -396,6 +463,10 @@ impl Overlay {
                 return;
             }
             let on_bar = lay.bars.iter().any(|r| r.contains(x, y));
+            if self.dest_menu {
+                self.dest_menu = false;
+                self.redraw_all();
+            }
             if self.palette_open {
                 self.palette_open = false;
                 self.redraw_all();
@@ -638,6 +709,7 @@ impl Overlay {
                 Some(KeyCode::KeyC) => return self.finish("copy"),
                 Some(KeyCode::KeyS) => return self.finish("save"),
                 Some(KeyCode::KeyD) => return self.finish("upload"),
+                Some(KeyCode::KeyP) => return self.finish("print"),
                 Some(KeyCode::KeyZ) => return self.undo(),
                 Some(KeyCode::KeyA) => {
                     if self.mouse_win != self.active {
@@ -731,6 +803,16 @@ impl Overlay {
                 self.redraw_all();
             }
             Btn::Upload => self.finish("upload"),
+            Btn::UpMenu => {
+                self.dest_menu = !self.dest_menu;
+                self.redraw_all();
+            }
+            Btn::Dest(i) => {
+                self.upload_to = self.dests.get(i).cloned();
+                self.dest_menu = false;
+                self.finish("upload");
+            }
+            Btn::Print => self.finish("print"),
             Btn::Copy => self.finish("copy"),
             Btn::Save => self.finish("save"),
             Btn::Close => self.finish_cancel(),
@@ -896,6 +978,20 @@ impl Overlay {
                 Btn::Upload => gfx::icon(fr, "upload", cx, cy, ink),
                 Btn::Copy => gfx::icon(fr, "copy", cx, cy, ink),
                 Btn::Save => gfx::icon(fr, "save", cx, cy, ink),
+                Btn::Print => gfx::icon(fr, "print", cx, cy, ink),
+                Btn::UpMenu => {
+                    let mut pb = tiny_skia::PathBuilder::new();
+                    pb.move_to(cx - 4.0 * k, cy - 2.0 * k);
+                    pb.line_to(cx, cy + 2.5 * k);
+                    pb.line_to(cx + 4.0 * k, cy - 2.0 * k);
+                    gfx::stroke_path(fr, pb, ink, 1.6 * k);
+                }
+                Btn::Dest(i) => {
+                    let px = 13.0 * k;
+                    let label = f("Загрузить в {0}", &[&self.dests[*i]]);
+                    let ink = if self.dests[*i] == self.dest { rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255) } else { rgba(40, 40, 44, 255) };
+                    font.draw(fr, &label, r.x + 10.0 * k, cy + px * 0.36, px, ink);
+                }
                 Btn::Close => gfx::icon(fr, "close", cx, cy, ink),
                 Btn::Record => {
                     gfx::circle(fr, cx, cy, 8.0 * k, rgba(229, 57, 53, 255));
@@ -912,6 +1008,11 @@ impl Overlay {
                 }
             }
         }
+        // the hint under the list of places to upload to
+        if let Some((_, last)) = lay.btns.iter().filter(|(b, _)| matches!(b, Btn::Dest(_))).last() {
+            let px = 12.0 * k;
+            font.draw(fr, &t("Свои сервисы добавляются в настройках"), last.x + 10.0 * k, last.y + last.h + 19.0 * k, px, rgba(130, 130, 136, 255));
+        }
         // the tip of the button under the cursor: beside a tool, under an action
         if let Some((btn, r)) = lay.btns.iter().find(|(b, _)| Some(*b) == hover_btn) {
             let tip = match btn {
@@ -922,6 +1023,9 @@ impl Overlay {
                 Btn::Upload => f("Загрузить в {0} (Ctrl+D)", &[&self.dest]),
                 Btn::Copy => t("Копировать (Ctrl+C)"),
                 Btn::Save => t("Сохранить (Ctrl+S)"),
+                Btn::Print => t("Печать (Ctrl+P)"),
+                Btn::UpMenu => t("Выбрать, куда загрузить"),
+                Btn::Dest(_) => String::new(),
                 Btn::Close => t("Закрыть (Esc)"),
                 Btn::Record => t("Начать запись (Enter)"),
                 Btn::Sound => t(if self.video.map(|v| v.0).unwrap_or(false) { "Звук компьютера: вкл." } else { "Звук компьютера: выкл." }),

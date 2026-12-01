@@ -141,6 +141,16 @@ impl Settings {
         if d.contains(&self.default_destination) { self.default_destination.clone() } else { CATBOX.into() }
     }
 
+    /// Windows: the screenshot keys go to a remote desktop / virtual machine that is in front.
+    pub fn pass_keys_to_remote(&self) -> bool {
+        self.extra.get("PassKeysToRemote").and_then(|v| v.as_bool()).unwrap_or(true)
+    }
+
+    /// Ctrl+S asks for a name and folder (the system's Save dialog).
+    pub fn ask_file_name(&self) -> bool {
+        self.extra.get("AskFileName").and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
     /// Install new versions by themselves (on unless switched off).
     pub fn auto_update(&self) -> bool {
         self.extra.get("AutoUpdate").and_then(|v| v.as_bool()).unwrap_or(true)

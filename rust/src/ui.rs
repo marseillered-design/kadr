@@ -156,6 +156,8 @@ struct SettingsApp {
     video_folder: String,
     autostart: bool,
     autostart_was: bool,
+    send_to: bool,
+    send_to_was: bool,
     selected: Option<usize>,
     edit: Option<Edit>,
     confirm_delete: Option<usize>,
@@ -176,6 +178,8 @@ impl SettingsApp {
             video_mic: s.video_mic(),
             video_fps: s.video_fps(),
             video_folder: s.video_folder(),
+            send_to: send_to_now(),
+            send_to_was: send_to_now(),
             s,
             lang,
             capturing: false, autostart: auto, autostart_was: auto, selected: None, edit: None, confirm_delete: None, message: None }
@@ -236,6 +240,13 @@ impl SettingsApp {
         self.s.set_hotkey(&self.hotkey);
         self.s.language = i18n::codes()[self.lang].to_string();
         self.s.save();
+        #[cfg(windows)]
+        if self.send_to != self.send_to_was {
+            if let Err(e) = crate::win_extra::set_send_to(self.send_to) {
+                self.message = Some(format!("{} {e}", t("Не удалось изменить меню «Отправить»:")));
+                return;
+            }
+        }
         if self.autostart != self.autostart_was {
             if let Err(e) = system::set_autostart(self.autostart) {
                 self.message = Some(format!("{} {e}", t("Не удалось настроить автозапуск:")));
@@ -262,6 +273,14 @@ impl SettingsApp {
             hint(ui, &t("Щёлкни в поле и нажми нужное сочетание, например Shift+PageUp. Пока открыто это окно, сочетание не срабатывает."));
             let auto = if cfg!(windows) { t("Запускать Кадр вместе с Windows") } else { t("Запускать Кадр вместе с системой") };
             ui.checkbox(&mut self.autostart, auto);
+            if cfg!(windows) {
+                ui.checkbox(&mut self.send_to, t("Пункт «Кадр (загрузить)» в меню «Отправить» для картинок"));
+                let mut pass = self.s.pass_keys_to_remote();
+                if ui.checkbox(&mut pass, t("Отдавать клавиши удалённому рабочему столу, когда его окно впереди")).changed() {
+                    self.s.extra.insert("PassKeysToRemote".into(), Value::Bool(pass));
+                }
+                hint(ui, &t("RDP, AnyDesk, TeamViewer, RustDesk, виртуальные машины: снимок сделает программа на том компьютере."));
+            }
             ui.checkbox(&mut self.s.show_notifications, t("Показывать уведомления (об ошибках — всегда)"));
             let mut auto = self.s.auto_update();
             if ui.checkbox(&mut auto, t("Обновляться автоматически")).changed() {
@@ -332,6 +351,10 @@ impl SettingsApp {
                     ui.add(egui::Slider::new(&mut self.s.jpeg_quality, 50..=100));
                 }
             });
+            let mut ask = self.s.ask_file_name();
+            if ui.checkbox(&mut ask, t("Спрашивать имя файла при сохранении (Ctrl+S)")).changed() {
+                self.s.extra.insert("AskFileName".into(), Value::Bool(ask));
+            }
             hint(ui, &t("Для сохранения и загрузки снимков. PNG — без потерь, JPG — файл меньше."));
         });
     }
@@ -590,6 +613,17 @@ impl eframe::App for SettingsApp {
                 }
             });
         }
+    }
+}
+
+fn send_to_now() -> bool {
+    #[cfg(windows)]
+    {
+        crate::win_extra::send_to()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

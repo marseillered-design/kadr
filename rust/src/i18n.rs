@@ -35,6 +35,11 @@ pub fn t(key: &str) -> String {
     table().get(key).and_then(|v| v.get(i)).cloned().unwrap_or_else(|| key.to_string())
 }
 
+/// The text in every language (e.g. to find a file named in another language).
+pub fn all(key: &str) -> Vec<String> {
+    table().get(key).cloned().unwrap_or_else(|| vec![key.to_string()])
+}
+
 /// t() with {0}, {1}… filled in.
 pub fn f(key: &str, args: &[&str]) -> String {
     let mut s = t(key);

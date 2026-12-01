@@ -24,6 +24,8 @@ mod upload;
 mod video_none;
 #[cfg(windows)]
 mod video_win;
+#[cfg(windows)]
+mod win_extra;
 #[cfg(not(windows))]
 use video_none as video;
 #[cfg(windows)]
@@ -33,7 +35,7 @@ use std::time::Instant;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -84,6 +86,8 @@ struct App {
     hotkey_busy: bool,
     registered: Option<HotKey>,
     registered_video: Option<HotKey>,
+    /// The keys were handed to a remote desktop: register them again at this moment.
+    rereg_at: Option<Instant>,
     menu_video: Option<MenuId>,
     /// The recording in progress and its frame and panel.
     rec: Option<(video::Recorder, rec_ui::RecUi)>,
@@ -91,6 +95,12 @@ struct App {
     /// The settings window asked to stop the hotkey; it comes back when that window closes.
     paused: bool,
     menu_update: Option<MenuId>,
+    menu_full: Option<MenuId>,
+    menu_file: Option<MenuId>,
+    menu_clip: Option<MenuId>,
+    menu_add_dest: Option<MenuId>,
+    /// "Where to upload" entries: menu id → destination.
+    menu_dests: Vec<(MenuId, String)>,
     /// A .deb / .rpm update offered with a click.
     asked: Option<updater::Release>,
     updating: bool,
@@ -198,8 +208,8 @@ fn main() {
         });
     }
     let mut app = App {
-        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
-        menu_update: None, updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
+        s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, rereg_at: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
+        menu_update: None, menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
         updated: args.iter().any(|a| a == "--updated"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
@@ -216,12 +226,29 @@ impl App {
         let settings = MenuItem::new(t("Настройки"), true, None);
         let update = MenuItem::new(format!("{}   ({})", t("Проверить обновления"), if updater::is_dev() { "dev" } else { updater::version() }), true, None);
         let quit = MenuItem::new(t("Выход"), true, None);
-        let _ = menu.append_items(&[&shot]);
+        let full = MenuItem::new(t("Снимок экрана целиком"), true, None);
+        let file = MenuItem::new(t("Загрузить картинку с компьютера…"), true, None);
+        let clip = MenuItem::new(t("Загрузить картинку из буфера"), true, None);
+        let dests = Submenu::new(t("Куда загружать"), true);
+        self.menu_dests.clear();
+        let current = self.s.default_dest();
+        for d in self.s.destinations() {
+            let item = CheckMenuItem::new(d.clone(), true, d == current, None);
+            self.menu_dests.push((item.id().clone(), d));
+            let _ = dests.append(&item);
+        }
+        let add = MenuItem::new(t("Добавить свой сервис…"), true, None);
+        let _ = dests.append_items(&[&PredefinedMenuItem::separator(), &add]);
+        let _ = menu.append_items(&[&shot, &full]);
         if cfg!(windows) {
             let _ = menu.append(&video);
             self.menu_video = Some(video.id().clone());
         }
-        let _ = menu.append_items(&[&PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
+        let _ = menu.append_items(&[&PredefinedMenuItem::separator(), &file, &clip, &dests, &PredefinedMenuItem::separator(), &history, &settings, &update, &PredefinedMenuItem::separator(), &quit]);
+        self.menu_full = Some(full.id().clone());
+        self.menu_file = Some(file.id().clone());
+        self.menu_clip = Some(clip.id().clone());
+        self.menu_add_dest = Some(add.id().clone());
         self.menu_update = Some(update.id().clone());
         self.menu_shot = Some(shot.id().clone());
         self.menu_history = Some(history.id().clone());
@@ -235,7 +262,7 @@ impl App {
             for path in std::mem::take(&mut self.files) {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|d| image::load_from_memory(&d).map(|i| (d, i.to_rgba8())).map_err(|e| e.to_string())) {
-                    Ok((data, img)) => self.upload(el, data, name, img),
+                    Ok((data, img)) => self.upload(el, data, name, Some(img), None),
                     Err(e) => {
                         self.toast(el, &t("Не получилось загрузить"), &format!("{name}: {e}"), None, Click::None, true, 10);
                     }
@@ -430,6 +457,66 @@ impl App {
         }
     }
 
+    /// Windows: a remote desktop or virtual machine is in front, so the key is theirs. The hotkeys step aside,
+    /// the key is pressed again for that window, and they come back a moment later.
+    fn pass_to_remote(&mut self, id: u32) -> bool {
+        #[cfg(windows)]
+        {
+            if !self.s.pass_keys_to_remote() || !win_extra::remote_in_front() {
+                return false;
+            }
+            let video = self.registered_video.map(|h| h.id()) == Some(id);
+            let key = if video { self.s.video_hotkey_parts().4 } else { self.s.hotkey_parts().4 };
+            let Some(vk) = win_extra::vk_of(&key) else { return false };
+            self.unregister_hotkey();
+            win_extra::send_key(vk);
+            self.rereg_at = Some(Instant::now() + std::time::Duration::from_millis(400));
+            return true;
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = id;
+            false
+        }
+    }
+
+    /// The overlay with the whole monitor under the mouse already selected.
+    fn capture_full(&mut self, el: &ActiveEventLoop) {
+        self.capture(el, false);
+        if let (Some(o), Some((x, y))) = (self.overlay.as_mut(), capture::cursor()) {
+            o.select_screen_at(x, y);
+        }
+    }
+
+    /// Tray: pick pictures on disk and upload them.
+    fn upload_from_disk(&mut self, el: &ActiveEventLoop) {
+        let Some(files) = rfd::FileDialog::new().set_title(f("Какие картинки загрузить в {0}?", &[&self.s.default_dest()])).add_filter(t("Картинки"), &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_files() else { return };
+        for path in files {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|d| image::load_from_memory(&d).map(|i| (d, i.to_rgba8())).map_err(|e| e.to_string())) {
+                Ok((data, img)) => self.upload(el, data, name, Some(img), None),
+                Err(e) => {
+                    self.toast(el, &t("Не получилось загрузить"), &format!("{name}: {e}"), None, Click::None, true, 10);
+                }
+            }
+        }
+    }
+
+    /// Tray: the picture on the clipboard.
+    fn upload_from_clipboard(&mut self, el: &ActiveEventLoop) {
+        let got = arboard::Clipboard::new().and_then(|mut c| c.get_image());
+        match got.ok().and_then(|i| image::RgbaImage::from_raw(i.width as u32, i.height as u32, i.bytes.into_owned())) {
+            Some(img) => {
+                let name = shot_name(&self.s);
+                let data = encode(&img, &self.s);
+                self.upload(el, data, name, Some(img), None);
+            }
+            None => {
+                self.toast(el, &t("Загрузить картинку из буфера"), &t("В буфере нет картинки"), None, Click::None, true, 6);
+            }
+        }
+    }
+
     /// The video hotkey: stops a recording, or opens the area picker in video mode.
     fn video_key(&mut self, el: &ActiveEventLoop) {
         if self.rec.is_some() {
@@ -464,7 +551,10 @@ impl App {
         let pen = Pen { color: self.s.pen_color(), size: self.s.pen_size(), palette: self.s.palette() };
         let video = video.then(|| (self.s.video_sys(), self.s.video_mic()));
         match Overlay::open(el, shots, wins, self.s.default_dest(), pen, video) {
-            Ok(o) => self.overlay = Some(o),
+            Ok(mut o) => {
+                o.dests = self.s.destinations();
+                self.overlay = Some(o);
+            }
             Err(e) => {
                 self.toast(el, &t("Не удалось снять экран"), &e, None, Click::None, true, 8);
             }
@@ -558,10 +648,12 @@ impl App {
         let s = r.duration.as_secs();
         let dur = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
         let name = r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        self.toast(el, &t("Видео записано"), &format!("{dur} · {size} · {name}"), r.thumb.as_ref(), Click::Open(file), false, 20);
+        if let Some(id) = self.toast(el, &t("Видео записано"), &format!("{dur} · {size} · {name}"), r.thumb.as_ref(), Click::Open(file.clone()), false, 20) {
+            toast::set_buttons(&mut self.toasts, id, vec![("upload", Click::Command(format!("upload-video:{file}"))), ("folder", Click::Reveal(file))]);
+        }
     }
 
-    fn handle_outcome(&mut self, el: &ActiveEventLoop, out: Outcome) {
+    fn handle_outcome(&mut self, el: &ActiveEventLoop, out: Outcome, to: Option<String>) {
         if let Outcome::Record { area, sys, mic } = out {
             self.start_recording(el, area, sys, mic);
             return;
@@ -574,16 +666,45 @@ impl App {
                     let _ = cb.set_image(data);
                 }
             }
+            "print" => {
+                let path = std::env::temp_dir().join(format!("{}.png", t("Кадр")));
+                let printed = img.save(&path).map_err(|e| e.to_string()).and_then(|_| print_file(&path));
+                if let Err(e) = printed {
+                    self.toast(el, &t("Не удалось напечатать"), &e, None, Click::None, true, 10);
+                }
+            }
             "save" => {
                 let name = shot_name(&self.s);
                 let folder = std::path::PathBuf::from(&self.s.save_folder);
                 let _ = std::fs::create_dir_all(&folder);
-                let path = folder.join(&name);
-                match std::fs::write(&path, encode(&img, &self.s)) {
+                let mut path = folder.join(&name);
+                if self.s.ask_file_name() {
+                    // the system's Save dialog; the folder chosen there is remembered
+                    let jpg = self.s.jpeg();
+                    let pick = rfd::FileDialog::new().set_directory(&folder).set_file_name(&name);
+                    let pick = if jpg { pick.add_filter("JPEG", &["jpg"]).add_filter("PNG", &["png"]) } else { pick.add_filter("PNG", &["png"]).add_filter("JPEG", &["jpg"]) };
+                    let Some(p) = pick.save_file() else { return };
+                    if let Some(dir) = p.parent() {
+                        self.s.save_folder = dir.to_string_lossy().to_string();
+                        self.s.save();
+                    }
+                    path = p;
+                }
+                let as_jpg = path.extension().map(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")).unwrap_or(false);
+                let bytes = if as_jpg == self.s.jpeg() {
+                    encode(&img, &self.s)
+                } else {
+                    let mut other = self.s.clone();
+                    other.image_format = if as_jpg { "jpg".into() } else { "png".into() };
+                    encode(&img, &other)
+                };
+                match std::fs::write(&path, bytes) {
                     Ok(_) => {
                         if self.s.show_notifications {
                             let p = path.to_string_lossy().to_string();
-                            self.toast(el, &t("Снимок сохранён"), &p, Some(&img), Click::Open(p.clone()), false, 8);
+                            if let Some(id) = self.toast(el, &t("Снимок сохранён"), &p, Some(&img), Click::Open(p.clone()), false, 8) {
+                                toast::set_buttons(&mut self.toasts, id, vec![("folder", Click::Reveal(p))]);
+                            }
                         }
                     }
                     Err(e) => {
@@ -594,20 +715,20 @@ impl App {
             _ => {
                 let name = shot_name(&self.s);
                 let data = encode(&img, &self.s);
-                self.upload(el, data, name, img);
+                self.upload(el, data, name, Some(img), to);
             }
         }
     }
 
     /// Uploads to the default destination on a thread, with a notice that turns into the link.
-    fn upload(&mut self, el: &ActiveEventLoop, data: Vec<u8>, name: String, img: image::RgbaImage) {
+    fn upload(&mut self, el: &ActiveEventLoop, data: Vec<u8>, name: String, img: Option<image::RgbaImage>, to: Option<String>) {
         {
             {
-                let dest = self.s.default_dest();
+                let dest = to.filter(|d| self.s.destinations().contains(d)).unwrap_or_else(|| self.s.default_dest());
                 let id = self.next_toast;
                 self.next_toast += 1;
                 let slot = self.toasts.len();
-                if let Some(tst) = Toast::open(el, slot, &f("Загружаю в {0}…", &[&dest]), &name, Some(&img), true, id) {
+                if let Some(tst) = Toast::open(el, slot, &f("Загружаю в {0}…", &[&dest]), &name, img.as_ref(), true, id) {
                     self.toasts.push(tst);
                 }
                 let s = self.s.clone();
@@ -616,7 +737,7 @@ impl App {
                 std::thread::spawn(move || {
                     let result = upload::upload(&s, &dest, &data, &name).map(|d| (d.url, d.delete_url));
                     if let Ok((url, del)) = &result {
-                        history::add(&dest, url, del.clone(), Some(&img));
+                        history::add(&dest, url, del.clone(), img.as_ref());
                     }
                     let _ = p.send_event(UserEvent::Uploaded { toast: id, dest, result });
                 });
@@ -639,6 +760,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
+            UserEvent::Hotkey(id) if self.pass_to_remote(id) => {}
             UserEvent::Hotkey(id) if self.registered_video.map(|h| h.id()) == Some(id) => self.video_key(el),
             UserEvent::Hotkey(_) => self.capture(el, false),
             UserEvent::TrayClick => {
@@ -679,6 +801,18 @@ impl ApplicationHandler<UserEvent> for App {
                     self.open_window("settings");
                 } else if Some(&id) == self.menu_history.as_ref() {
                     self.open_window("history");
+                } else if Some(&id) == self.menu_full.as_ref() {
+                    self.capture_full(el);
+                } else if Some(&id) == self.menu_file.as_ref() {
+                    self.upload_from_disk(el);
+                } else if Some(&id) == self.menu_clip.as_ref() {
+                    self.upload_from_clipboard(el);
+                } else if Some(&id) == self.menu_add_dest.as_ref() {
+                    self.open_window("settings");
+                } else if let Some(d) = self.menu_dests.iter().find(|(m, _)| *m == id).map(|(_, d)| d.clone()) {
+                    self.s.default_destination = d;
+                    self.s.save();
+                    self.refresh_tray();
                 } else if Some(&id) == self.menu_update.as_ref() {
                     self.check_updates(el, true);
                 } else if Some(&id) == self.menu_quit.as_ref() {
@@ -702,6 +836,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let title = if self.s.copy_link { t("Ссылка скопирована") } else { f("Загружено в {0}", &[&dest]) };
                         if let Some(i) = pos {
                             self.toasts[i].done(&title, &url, Click::Open(url.clone()), false, 7);
+                            self.toasts[i].buttons = vec![("copy", Click::Copy(url.clone()))];
                         }
                     }
                     Err(msg) => {
@@ -738,13 +873,26 @@ impl ApplicationHandler<UserEvent> for App {
                         self.s.set_pen(o.pen.color, o.pen.size);
                         self.s.save();
                     }
+                    let to = o.upload_to.take();
                     self.overlay = None;
-                    self.handle_outcome(el, out);
+                    self.handle_outcome(el, out, to);
                 }
                 return;
             }
         }
         let cmd = self.toasts.iter_mut().find(|x| x.id() == id).and_then(|tst| tst.event(ev));
+        if let Some(path) = cmd.as_deref().and_then(|c| c.strip_prefix("upload-video:")) {
+            // videos go to Catbox when the usual place takes only pictures (ImgBB, Imgur)
+            let dest = self.s.default_dest();
+            let dest = if dest == settings::IMGBB || dest == settings::IMGUR { settings::CATBOX.to_string() } else { dest };
+            let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            match std::fs::read(path) {
+                Ok(data) => self.upload(el, data, name, None, Some(dest)),
+                Err(e) => {
+                    self.toast(el, &t("Не открылся файл"), &e.to_string(), None, Click::None, true, 10);
+                }
+            }
+        }
         if cmd.as_deref() == Some("update-install") {
             // .deb / .rpm: download and install with the system's password dialog
             if let Some(r) = self.asked.take() {
@@ -759,7 +907,7 @@ impl ApplicationHandler<UserEvent> for App {
                 });
             }
         }
-        let _ = el;
+
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -807,6 +955,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         self.toasts.retain(|x| !x.closed);
+        if self.rereg_at.map(|t| now >= t).unwrap_or(false) {
+            self.rereg_at = None;
+            self.register_hotkey(el);
+        }
         // recording: the panel's clock every half second; a broken recording (disk full…) stops itself
         if let Some((r, ui)) = self.rec.as_mut() {
             if r.failed() {
@@ -820,6 +972,9 @@ impl ApplicationHandler<UserEvent> for App {
         let mut next = self.toasts.iter().map(|x| x.until).min().unwrap_or(self.next_check).min(self.next_check);
         if self.rec.is_some() {
             next = next.min(self.rec_tick);
+        }
+        if let Some(t) = self.rereg_at {
+            next = next.min(t);
         }
         if self.pending.is_some() {
             next = next.min(self.next_try);
@@ -886,3 +1041,19 @@ fn hotkey(parts: (bool, bool, bool, bool, String)) -> Option<HotKey> {
     Some(HotKey::new(if m.is_empty() { None } else { Some(m) }, code))
 }
 
+/// Prints a picture: Windows' own "print pictures" dialog; on macOS and Linux the default printer (CUPS).
+fn print_file(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let r = unsafe { ShellExecuteW(None, &HSTRING::from("print"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL) };
+        if r.0 as isize > 32 { Ok(()) } else { Err(format!("error {}", r.0 as isize)) }
+    }
+    #[cfg(not(windows))]
+    {
+        let out = std::process::Command::new("lp").arg(path).output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }
+}

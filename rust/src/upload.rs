@@ -81,6 +81,10 @@ fn short(text: &str, code: u16) -> String {
 }
 
 pub fn upload(s: &Settings, dest: &str, data: &[u8], file_name: &str) -> Result<Done, String> {
+    // scripted tests on a real desktop: nothing may leave the computer
+    if std::env::var_os("KADR_NO_UPLOAD").is_some() {
+        return Err("uploads are switched off (KADR_NO_UPLOAD)".into());
+    }
     let ct = content_type(file_name);
     match dest {
         CATBOX => {

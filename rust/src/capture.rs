@@ -25,6 +25,18 @@ pub struct WinRect {
 #[cfg(windows)]
 pub use crate::capture_win::{grab_all, windows};
 
+/// Where the mouse is, in screen pixels (Windows; elsewhere unknown and the first monitor is used).
+pub fn cursor() -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    unsafe {
+        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) != 0 {
+            return Some((p.x, p.y));
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub use crate::capture_linux::{grab_all, windows};
 
