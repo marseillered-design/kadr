@@ -1,4 +1,4 @@
-//! Drawing helpers on top of tiny-skia: rounded boxes, text (fontdue with a system font), icons, and the copy
+//! Drawing helpers on top of tiny-skia: rounded boxes, text (ab_glyph with a system font), icons, and the copy
 //! of a finished picture into a window's softbuffer.
 
 use std::collections::HashMap;
@@ -83,7 +83,22 @@ pub fn circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Color) {
 // ---------------- text ----------------
 
 pub struct Font {
-    font: fontdue::Font,
+    /// The font file, read glyph by glyph only when a glyph is needed (ab_glyph): a whole parsed font would stay
+    /// in memory for as long as Kadr runs.
+    font: ab_glyph::FontVec,
+    /// Font units → pixels at a font size of 1 px (sizes here are em sizes, like CSS).
+    em: f32,
+}
+
+/// One rasterised glyph: where its bitmap sits from the pen position and baseline, its advance, the coverage.
+#[derive(Clone)]
+struct Glyph {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    advance: f32,
+    cover: Vec<u8>,
 }
 
 /// The system font files to try, best first: ones with Latin and Cyrillic (Segoe UI, Arial/Helvetica, DejaVu/Noto).
@@ -117,8 +132,10 @@ pub fn ui_font() -> &'static Font {
     F.get_or_init(|| {
         for path in font_candidates() {
             if let Ok(bytes) = std::fs::read(&path) {
-                if let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) {
-                    return Font { font };
+                if let Ok(font) = ab_glyph::FontVec::try_from_vec_and_index(bytes, 0) {
+                    use ab_glyph::Font as _;
+                    let em = font.height_unscaled() / font.units_per_em().unwrap_or(1000.0);
+                    return Font { font, em };
                 }
             }
         }
@@ -127,19 +144,52 @@ pub fn ui_font() -> &'static Font {
 }
 
 thread_local! {
-    static GLYPHS: std::cell::RefCell<HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>> = std::cell::RefCell::new(HashMap::new());
+    static GLYPHS: std::cell::RefCell<HashMap<(char, u32), Glyph>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Forgets the rasterised glyphs (after the capture window closed: they are made again in a moment when needed).
+pub fn forget_glyphs() {
+    GLYPHS.with(|g| *g.borrow_mut() = HashMap::new());
 }
 
 impl Font {
-    fn glyph(&self, ch: char, px: f32) -> (fontdue::Metrics, Vec<u8>) {
+    fn scale(&self, px: f32) -> ab_glyph::PxScale {
+        ab_glyph::PxScale::from(px * self.em)
+    }
+
+    fn glyph(&self, ch: char, px: f32) -> Glyph {
+        use ab_glyph::{Font as _, ScaleFont as _};
         let key = (ch, (px * 4.0) as u32);
         GLYPHS.with(|g| {
-            g.borrow_mut().entry(key).or_insert_with(|| self.font.rasterize(ch, px)).clone()
+            g.borrow_mut()
+                .entry(key)
+                .or_insert_with(|| {
+                    let scale = self.scale(px);
+                    let id = self.font.glyph_id(ch);
+                    let advance = self.font.as_scaled(scale).h_advance(id);
+                    match self.font.outline_glyph(id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0))) {
+                        Some(o) => {
+                            let b = o.px_bounds();
+                            let (w, h) = (b.width().ceil().max(0.0) as u32, b.height().ceil().max(0.0) as u32);
+                            let mut cover = vec![0u8; (w * h) as usize];
+                            o.draw(|x, y, c| {
+                                if x < w && y < h {
+                                    cover[(y * w + x) as usize] = (c.clamp(0.0, 1.0) * 255.0) as u8;
+                                }
+                            });
+                            Glyph { x: b.min.x.floor() as i32, y: b.min.y.floor() as i32, w, h, advance, cover }
+                        }
+                        None => Glyph { x: 0, y: 0, w: 0, h: 0, advance, cover: Vec::new() },
+                    }
+                })
+                .clone()
         })
     }
 
     pub fn width(&self, text: &str, px: f32) -> f32 {
-        text.chars().map(|c| self.font.metrics(c, px).advance_width).sum()
+        use ab_glyph::{Font as _, ScaleFont as _};
+        let sf = self.font.as_scaled(self.scale(px));
+        text.chars().map(|c| sf.h_advance(self.font.glyph_id(c))).sum()
     }
 
     /// Draws text with its baseline at y; returns the width.
@@ -149,20 +199,20 @@ impl Font {
         let mut pen = x;
         let data = pm.data_mut();
         for ch in text.chars() {
-            let (m, bitmap) = self.glyph(ch, px);
-            let gx = (pen + m.xmin as f32).round() as i32;
-            let gy = (y - m.height as f32 - m.ymin as f32).round() as i32;
-            for row in 0..m.height as i32 {
+            let m = self.glyph(ch, px);
+            let gx = pen.round() as i32 + m.x;
+            let gy = y.round() as i32 + m.y;
+            for row in 0..m.h as i32 {
                 let py = gy + row;
                 if py < 0 || py >= h {
                     continue;
                 }
-                for col in 0..m.width as i32 {
+                for col in 0..m.w as i32 {
                     let px_ = gx + col;
                     if px_ < 0 || px_ >= w {
                         continue;
                     }
-                    let cov = bitmap[(row * m.width as i32 + col) as usize] as u32 * c.alpha() as u32 / 255;
+                    let cov = m.cover[(row * m.w as i32 + col) as usize] as u32 * c.alpha() as u32 / 255;
                     if cov == 0 {
                         continue;
                     }
@@ -175,7 +225,7 @@ impl Font {
                     data[i + 3] = (cov + data[i + 3] as u32 * inv / 255) as u8;
                 }
             }
-            pen += m.advance_width;
+            pen += m.advance;
         }
         pen - x
     }

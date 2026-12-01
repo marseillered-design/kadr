@@ -117,6 +117,8 @@ struct App {
     /// A downloaded update waiting for Kadr to be idle.
     pending: Option<(updater::Release, std::path::PathBuf, bool)>,
     quit_at: Option<Instant>,
+    /// Give memory back to the system at this moment (a moment after a big window or the last notice closed).
+    trim_at: Option<Instant>,
     next_try: Instant,
     updated: bool,
     /// Started with --capture (a desktop shortcut) and no Kadr was running: take the screenshot at once.
@@ -222,7 +224,7 @@ fn main() {
     }
     let mut app = App {
         s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, rereg_at: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
-        menu_update: None, menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, next_try: Instant::now(),
+        menu_update: None, menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, trim_at: None, next_try: Instant::now(),
         updated: args.iter().any(|a| a == "--updated"), capture_at_start: args.iter().any(|a| a == "--capture"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
@@ -656,6 +658,7 @@ impl App {
     }
 
     fn recorded(&mut self, el: &ActiveEventLoop, r: video::Result, keep: bool) {
+        self.trim_at = Some(Instant::now() + std::time::Duration::from_millis(1500));
         if !keep {
             let _ = std::fs::remove_file(&r.path);
             return;
@@ -900,6 +903,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     let to = o.upload_to.take();
                     self.overlay = None;
+                    self.trim_at = Some(Instant::now() + std::time::Duration::from_millis(1500));
                     self.handle_outcome(el, out, to);
                 }
                 return;
@@ -979,7 +983,15 @@ impl ApplicationHandler<UserEvent> for App {
                 tst.close();
             }
         }
+        let had = self.toasts.len();
         self.toasts.retain(|x| !x.closed);
+        if had > 0 && self.toasts.is_empty() {
+            self.trim_at = Some(now + std::time::Duration::from_millis(1500));
+        }
+        if self.trim_at.map(|t| now >= t).unwrap_or(false) && self.overlay.is_none() && self.rec.is_none() {
+            self.trim_at = None;
+            trim_memory(self.toasts.is_empty());
+        }
         if self.rereg_at.map(|t| now >= t).unwrap_or(false) {
             self.rereg_at = None;
             self.register_hotkey(el);
@@ -999,6 +1011,9 @@ impl ApplicationHandler<UserEvent> for App {
             next = next.min(self.rec_tick);
         }
         if let Some(t) = self.rereg_at {
+            next = next.min(t);
+        }
+        if let Some(t) = self.trim_at {
             next = next.min(t);
         }
         if self.pending.is_some() {
@@ -1080,5 +1095,22 @@ fn print_file(path: &std::path::Path) -> Result<(), String> {
     {
         let out = std::process::Command::new("lp").arg(path).output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+    }
+}
+
+/// Gives memory back to the system after a screenshot, a recording or the last notice: the rasterised letters go
+/// (no window shows text now), the heap returns its free blocks, and on Windows the working set is emptied, so
+/// Kadr waiting in the tray takes almost nothing (the pages come back by themselves when they are needed).
+fn trim_memory(no_text_on_screen: bool) {
+    if no_text_on_screen {
+        gfx::forget_glyphs();
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        HeapCompact(GetProcessHeap(), 0);
+        K32EmptyWorkingSet(GetCurrentProcess());
     }
 }

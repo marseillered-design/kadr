@@ -22,7 +22,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
-fontdue = "0.9"
+ab_glyph = "0.2"   # text: reads a glyph from the font file only when it is drawn
 opener = "0.9"
 sys-locale = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -44,7 +44,7 @@ ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 pollster = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Registry"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Registry", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 # video: Media Foundation (MP4), DXGI duplication, WASAPI sound — the same crate version other parts already use
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com",

@@ -11,6 +11,7 @@ Select an area, mark it up, and the link is on your clipboard a second later. Fr
 [![downloads](https://img.shields.io/github/downloads/marseillered-design/kadr/total?label=downloads&color=2ea043)](https://github.com/marseillered-design/kadr/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/marseillered-design/kadr/build.yml?branch=main&label=CI)](https://github.com/marseillered-design/kadr/actions/workflows/build.yml)
 [![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555)](#download)
+[![Windows version: Rust](https://img.shields.io/badge/Windows%20version-Rust-dea584)](rust)
 [![7](https://img.shields.io/badge/languages-7-8957e5)](#how-to-use)
 [![MIT](https://img.shields.io/badge/license-MIT-orange)](LICENSE)
 
@@ -33,7 +34,8 @@ Select an area, mark it up, and the link is on your clipboard a second later. Fr
 - **Mark it up** — pen, line, arrow, rectangle, oval, highlighter, text, numbered steps, and pixelate / blur to hide private data.
 - **Share it** — upload to Catbox or ImgBB (no account needed) or to your own server: the link is copied at once. Or copy, save as PNG/JPG, print.
 - **Record the screen** (Windows) — Shift+PageDown: MP4 with the computer's sound and your microphone.
-- **Small and private** — no account, no telemetry; history and settings stay on your computer. Updates itself from this page.
+- **Light on Windows** — the Windows version is one small program written in Rust. Waiting in the tray it uses about 3–5 MB of memory; a screenshot takes more for a moment (the frozen picture of your screens) and gives it back when the window closes.
+- **Private** — no account, no telemetry; history and settings stay on your computer. Updates itself from this page.
 - **7 languages** — English, Russian, Ukrainian, German, French, Spanish, Italian.
 
 ## Download

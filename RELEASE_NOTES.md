@@ -1,5 +1,7 @@
 **Kadr** — screenshots and screen recordings for Windows, macOS and Linux, with drawing tools and upload to Catbox, ImgBB or your own service.
 
+**New in 2.0.2 (Windows):** Kadr gives memory back after a screenshot, a recording or a notice — waiting in the tray it uses about 3–5 MB again, as the earlier Windows version did; the screenshot window itself needs 20 MB less.
+
 **New in 2.0.1:** macOS and Linux are back on the version they had in 1.4 (Python + Qt); copies that updated to 2.0.0 there switch back by themselves. Windows stays on the new Rust version.
 
 **New in 2.0.0 (Windows):** Kadr for Windows is a new program written in Rust. It does everything 1.4 did — drawing tools, window snapping, upload anywhere, history, proxy, screen recording, 7 languages — and adds print, choosing where to upload right on the screenshot bar, uploading a picture from disk or the clipboard from the tray, and buttons on the notices (copy the link, show in folder, upload a video). Settings and upload history carry over.
