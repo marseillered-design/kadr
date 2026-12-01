@@ -191,8 +191,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
+          # the runner image's libunwind-14-dev blocks libgstreamer1.0-dev (it wants libunwind-dev)
+          sudo apt-get remove -y libunwind-14-dev || true
+          set +e
           sudo apt-get install -y pkg-config libssl-dev libwayland-dev libxkbcommon-dev xvfb x11-apps rpm libfuse2 \
-            libgstreamer1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-pulseaudio gstreamer1.0-plugins-base-apps
+            libgstreamer1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-pulseaudio gstreamer1.0-plugins-base-apps 2>&1 | tee apt.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then echo "::error title=apt::$(grep -E '^(E:|.*:.*(Depends|Breaks|Conflicts))' apt.log | head -c 2000 | tr '\n' ' ')"; exit $code; fi
+          set -e
           sudo gem install --no-document fpm
       - name: Build (release)
         shell: bash
