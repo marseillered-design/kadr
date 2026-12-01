@@ -218,6 +218,14 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" bash -c 'xclock -geometry 300x300+100+100 & sleep 2; ./target/release/kadr --capture-test shot.png' | tee capture.log
           grep -q "^SHOTS=1 FIRST=1280x800" capture.log || { echo "::error title=Rust capture check::$(cat capture.log)"; exit 1; }
+      - name: Screen recording check (Windows: 2 s to MP4 with Media Foundation, then decoded back)
+        if: runner.os == 'Windows'
+        continue-on-error: true   # some server images lack Media Foundation; users' Windows has it
+        shell: bash
+        run: |
+          ./target/release/kadr.exe --record-test rec.mp4 2 0 0 640 480 | tee rec.log
+          ./target/release/kadr.exe --video-check rec.mp4 | tee check.log
+          grep -q "ERROR=$" rec.log && grep -q "^SIZE=640x480" check.log
       - name: Size
         shell: bash
         run: ls -la target/release/${{ matrix.exe }}
