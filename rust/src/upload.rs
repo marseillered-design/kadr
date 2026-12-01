@@ -9,10 +9,77 @@ use std::time::Duration;
 pub struct Done {
     pub url: String,
     pub delete_url: Option<String>,
+    /// Imgur: lets Kadr delete the picture later (history → delete from the server).
+    pub imgur_hash: Option<String>,
+}
+
+/// The proxy for this upload ("http://user:password@host:port"); None = straight to the internet.
+static PROXY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// "10.0.0.1:8080" → "http://10.0.0.1:8080"; None when it is not an address.
+pub fn proxy_url(address: &str) -> Option<String> {
+    let a = address.trim();
+    if a.is_empty() {
+        return None;
+    }
+    let a = if a.contains("://") { a.to_string() } else { format!("http://{a}") };
+    let rest = a.split_once("://")?.1;
+    let host = rest.rsplit('@').next()?.split(['/', ':']).next()?;
+    if !(a.starts_with("http://") || a.starts_with("https://")) || host.is_empty() || host.contains(' ') {
+        return None;
+    }
+    Some(a)
+}
+
+/// The proxy the settings ask for: none, the user's own (with login), or the system's.
+fn proxy_for(s: &Settings) -> Option<String> {
+    let mode = s.extra.get("ProxyMode").and_then(|v| v.as_str()).unwrap_or("system");
+    match mode {
+        "none" => None,
+        "custom" => {
+            let p = proxy_url(s.extra.get("ProxyAddress").and_then(|v| v.as_str()).unwrap_or(""))?;
+            let user = s.extra.get("ProxyUser").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if user.is_empty() {
+                return Some(p);
+            }
+            let (scheme, rest) = p.split_once("://")?;
+            Some(format!("{scheme}://{}:{}@{rest}", enc(&user), enc(&crate::secret::proxy_password(s))))
+        }
+        _ => system_proxy(),
+    }
+}
+
+/// Windows: the proxy set in Windows (Internet Options); elsewhere HTTPS_PROXY / HTTP_PROXY.
+fn system_proxy() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+        let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let key = w("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+        unsafe {
+            let mut on = 0u32;
+            let mut size = 4u32;
+            if RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), w("ProxyEnable").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut on as *mut _ as *mut _, &mut size) == 0 && on == 1 {
+                let mut buf = [0u16; 1024];
+                let mut size = (buf.len() * 2) as u32;
+                if RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), w("ProxyServer").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size) == 0 {
+                    let text = String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]);
+                    // "host:port" or "http=host:port;https=host:port"
+                    let pick = text.split(';').find(|p| p.starts_with("https=")).or_else(|| text.split(';').find(|p| !p.contains('='))).or_else(|| text.split(';').find(|p| p.starts_with("http=")));
+                    if let Some(p) = pick {
+                        return proxy_url(p.split_once('=').map(|(_, v)| v).unwrap_or(p));
+                    }
+                }
+            }
+        }
+    }
+    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"].iter().find_map(|v| std::env::var(v).ok()).and_then(|v| proxy_url(&v))
 }
 
 fn agent() -> ureq::Agent {
+    let proxy = PROXY.lock().unwrap().clone().and_then(|p| ureq::Proxy::new(&p).ok());
     ureq::Agent::config_builder()
+        .proxy(proxy)
         .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(300)))
@@ -85,6 +152,7 @@ pub fn upload(s: &Settings, dest: &str, data: &[u8], file_name: &str) -> Result<
     if std::env::var_os("KADR_NO_UPLOAD").is_some() {
         return Err("uploads are switched off (KADR_NO_UPLOAD)".into());
     }
+    *PROXY.lock().unwrap() = proxy_for(s);
     let ct = content_type(file_name);
     match dest {
         CATBOX => {
@@ -117,7 +185,7 @@ fn imgbb(key: &str, data: &[u8], name: &str, ct: &str) -> Result<Done, String> {
     let (code, text) = post(&url, &[], &ctype, body)?;
     let j: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if let Some(link) = json_path(&j, "data.url") {
-        return Ok(Done { url: link, delete_url: json_path(&j, "data.delete_url") });
+        return Ok(Done { url: link, delete_url: json_path(&j, "data.delete_url"), imgur_hash: None });
     }
     let err = json_path(&j, "error.message").unwrap_or_else(|| short(&text, code));
     Err(format!("ImgBB: {err}"))
@@ -132,7 +200,7 @@ fn imgur(id: &str, data: &[u8], name: &str, ct: &str) -> Result<Done, String> {
     let (code, text) = post("https://api.imgur.com/3/image", &[("Authorization".into(), format!("Client-ID {id}"))], &ctype, body)?;
     let j: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if let Some(link) = json_path(&j, "data.link") {
-        return Ok(Done { url: link, delete_url: None });
+        return Ok(Done { url: link, delete_url: None, imgur_hash: json_path(&j, "data.deletehash") });
     }
     let err = json_path(&j, "data.error.message").or_else(|| json_path(&j, "data.error")).unwrap_or_else(|| short(&text, code));
     Err(format!("Imgur: {err}"))
@@ -176,7 +244,7 @@ fn custom(u: &Uploader, data: &[u8], name: &str, ct: &str) -> Result<Done, Strin
         return Err(format!("{}: {}", u.name, f("в ответе не нашлась ссылка. Ответ сервера: {0}", &[&short(&text, 0)])));
     }
     let del = if u.deletion_url.trim().is_empty() { None } else { Some(template(&u.deletion_url, &text)).filter(|d| !d.trim().is_empty()) };
-    Ok(Done { url: link.trim().to_string(), delete_url: del })
+    Ok(Done { url: link.trim().to_string(), delete_url: del, imgur_hash: None })
 }
 
 fn post(url: &str, headers: &[(String, String)], content_type: &str, body: Vec<u8>) -> Result<(u16, String), String> {
@@ -238,4 +306,28 @@ pub fn json_path(root: &Value, path: &str) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         other => Some(other.to_string()),
     }
+}
+
+/// Deletes a picture from Imgur with the hash it gave at upload time.
+pub fn imgur_delete(s: &Settings, hash: &str) -> Result<(), String> {
+    *PROXY.lock().unwrap() = proxy_for(s);
+    let id = s.imgur_id();
+    let mut resp = agent()
+        .delete(&format!("https://api.imgur.com/3/image/{}", enc(hash)))
+        .header("Authorization", &format!("Client-ID {id}"))
+        .call()
+        .map_err(|e| f("Нет связи с сервером ({0})", &[&e.to_string()]))?;
+    let code = resp.status().as_u16();
+    let text = resp.body_mut().read_to_string().unwrap_or_default();
+    if (200..300).contains(&code) {
+        Ok(())
+    } else {
+        Err(format!("Imgur: {}", short(&text, code)))
+    }
+}
+
+/// A test of the proxy settings: a small request to GitHub through them.
+pub fn proxy_check(s: &Settings) -> Result<(), String> {
+    *PROXY.lock().unwrap() = proxy_for(s);
+    agent().get("https://api.github.com/").call().map(|_| ()).map_err(|e| e.to_string())
 }

@@ -158,6 +158,13 @@ struct SettingsApp {
     autostart_was: bool,
     send_to: bool,
     send_to_was: bool,
+    proxy_mode: String,
+    proxy_addr: String,
+    proxy_user: String,
+    /// Typed in this window; empty = keep the stored password.
+    proxy_pass: String,
+    proxy_test: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    proxy_result: Option<(bool, String)>,
     selected: Option<usize>,
     edit: Option<Edit>,
     confirm_delete: Option<usize>,
@@ -178,6 +185,12 @@ impl SettingsApp {
             video_mic: s.video_mic(),
             video_fps: s.video_fps(),
             video_folder: s.video_folder(),
+            proxy_mode: s.extra.get("ProxyMode").and_then(|v| v.as_str()).filter(|m| ["none", "custom"].contains(m)).unwrap_or("system").to_string(),
+            proxy_addr: s.extra.get("ProxyAddress").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            proxy_user: s.extra.get("ProxyUser").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            proxy_pass: String::new(),
+            proxy_test: None,
+            proxy_result: None,
             send_to: send_to_now(),
             send_to_was: send_to_now(),
             s,
@@ -237,6 +250,11 @@ impl SettingsApp {
             self.s.extra.insert("VideoFps".into(), Value::from(self.video_fps));
             self.s.extra.insert("VideoFolder".into(), Value::String(self.video_folder.trim().to_string()));
         }
+        if self.proxy_mode == "custom" && crate::upload::proxy_url(&self.proxy_addr).is_none() {
+            self.message = Some(t("Адрес прокси не похож на настоящий. Пример: 192.168.1.10:8080"));
+            return;
+        }
+        self.apply_proxy();
         self.s.set_hotkey(&self.hotkey);
         self.s.language = i18n::codes()[self.lang].to_string();
         self.s.save();
@@ -285,6 +303,84 @@ impl SettingsApp {
             let mut auto = self.s.auto_update();
             if ui.checkbox(&mut auto, t("Обновляться автоматически")).changed() {
                 self.s.extra.insert("AutoUpdate".into(), Value::Bool(auto));
+            }
+        });
+    }
+
+    /// The proxy fields into the settings (the password into the keychain / encrypted).
+    fn apply_proxy(&mut self) {
+        self.s.extra.insert("ProxyMode".into(), Value::String(self.proxy_mode.clone()));
+        self.s.extra.insert("ProxyAddress".into(), Value::String(self.proxy_addr.trim().to_string()));
+        let user_changed = self.s.extra.get("ProxyUser").and_then(|v| v.as_str()).unwrap_or("") != self.proxy_user.trim();
+        self.s.extra.insert("ProxyUser".into(), Value::String(self.proxy_user.trim().to_string()));
+        if !self.proxy_pass.is_empty() || (user_changed && self.proxy_user.trim().is_empty()) {
+            crate::secret::set_proxy_password(&mut self.s, &self.proxy_pass.clone());
+        }
+    }
+
+    fn proxy(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.proxy_test {
+            if let Ok(r) = rx.try_recv() {
+                self.proxy_result = Some(match r {
+                    Ok(()) => (true, t("Работает!")),
+                    Err(e) => (false, format!("{} {e}", t("Не получилось:"))),
+                });
+                self.proxy_test = None;
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        group(ui, &t("Прокси для загрузки"), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Прокси:"));
+                let system = if cfg!(windows) { t("Как в Windows") } else { t("Как в системе") };
+                let names = [("system", system), ("none", t("Без прокси")), ("custom", t("Свой прокси"))];
+                let cur = names.iter().find(|(m, _)| *m == self.proxy_mode).map(|(_, n)| n.clone()).unwrap_or_default();
+                egui::ComboBox::from_id_salt("proxy").selected_text(cur).show_ui(ui, |ui| {
+                    for (m, n) in &names {
+                        ui.selectable_value(&mut self.proxy_mode, m.to_string(), n.clone());
+                    }
+                });
+                let testing = self.proxy_test.is_some();
+                if ui.add_enabled(!testing, egui::Button::new(if testing { t("Проверяю…") } else { t("Проверить") })).clicked() {
+                    let mut s = self.s.clone();
+                    let (mode, addr, user, pass) = (self.proxy_mode.clone(), self.proxy_addr.clone(), self.proxy_user.clone(), self.proxy_pass.clone());
+                    s.extra.insert("ProxyMode".into(), Value::String(mode));
+                    s.extra.insert("ProxyAddress".into(), Value::String(addr));
+                    s.extra.insert("ProxyUser".into(), Value::String(user));
+                    if !pass.is_empty() {
+                        s.extra.insert("ProxyPasswordFallback".into(), Value::String(pass));
+                        s.extra.remove("ProxyPassword");
+                    }
+                    let (tx, rx) = channel();
+                    self.proxy_test = Some(rx);
+                    self.proxy_result = None;
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::upload::proxy_check(&s));
+                        ctx.request_repaint();
+                    });
+                }
+            });
+            let custom = self.proxy_mode == "custom";
+            egui::Grid::new("proxy-grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label(t("Адрес:"));
+                ui.add_enabled(custom, egui::TextEdit::singleline(&mut self.proxy_addr).hint_text("192.168.1.10:8080").desired_width(240.0));
+                ui.end_row();
+                ui.label(t("Логин:"));
+                ui.add_enabled(custom, egui::TextEdit::singleline(&mut self.proxy_user).desired_width(240.0));
+                ui.end_row();
+                ui.label(t("Пароль:"));
+                ui.add_enabled(custom, egui::TextEdit::singleline(&mut self.proxy_pass).password(true).hint_text("••••••").desired_width(240.0));
+                ui.end_row();
+            });
+            if let Some((ok, text)) = &self.proxy_result {
+                let c = if *ok { Color32::from_rgb(46, 160, 67) } else { Color32::from_rgb(220, 60, 50) };
+                ui.add(egui::Label::new(RichText::new(text).color(c)).wrap());
+            }
+            hint(ui, &t("Например 192.168.1.10:8080. Логин и пароль — если прокси их просит; пароль хранится зашифрованным."));
+            if !cfg!(windows) {
+                hint(ui, &t("Пароль хранится в связке ключей системы."));
             }
         });
     }
@@ -573,6 +669,7 @@ impl eframe::App for SettingsApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.columns(2, |cols| {
                     self.uploading(&mut cols[0]);
+                    self.proxy(&mut cols[0]);
                     self.video(&mut cols[0]);
                     self.saving(&mut cols[1]);
                     self.general(&mut cols[1]);
@@ -708,11 +805,14 @@ struct HistoryApp {
     thumbs: std::collections::HashMap<String, Option<TextureHandle>>,
     confirm_clear: bool,
     copied: Option<usize>,
+    /// Asking "delete from Imgur?" for this entry.
+    confirm_delete: Option<usize>,
+    message: Option<String>,
 }
 
 impl HistoryApp {
     fn new() -> HistoryApp {
-        HistoryApp { items: history::load(), thumbs: Default::default(), confirm_clear: false, copied: None }
+        HistoryApp { items: history::load(), thumbs: Default::default(), confirm_clear: false, copied: None, confirm_delete: None, message: None }
     }
 
     fn thumb(&mut self, ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
@@ -746,6 +846,7 @@ impl eframe::App for HistoryApp {
             ui.add_space(4.0);
         });
         let mut remove = None;
+        let mut delete = None;
         egui::CentralPanel::default().show(ui, |ui| {
             if self.items.is_empty() {
                 ui.centered_and_justified(|ui| ui.label(RichText::new(t("Загрузок пока нет")).color(ui.visuals().weak_text_color())));
@@ -811,6 +912,10 @@ impl eframe::App for HistoryApp {
                             }
                             ui.close();
                         }
+                        if it.imgur_delete_hash.as_deref().map(|h| !h.is_empty()).unwrap_or(false) && ui.button(t("Удалить с сервера…")).clicked() {
+                            delete = Some(i);
+                            ui.close();
+                        }
                         if let Some(d) = it.delete_url.as_deref().filter(|d| !d.is_empty()) {
                             if ui.button(t("Открыть ссылку удаления в браузере?").trim_end_matches('?')).clicked() {
                                 let _ = opener::open(d);
@@ -835,6 +940,53 @@ impl eframe::App for HistoryApp {
             history::save(&all);
             self.items = all;
             self.copied = None;
+        }
+        if delete.is_some() {
+            self.confirm_delete = delete;
+        }
+        if let Some(i) = self.confirm_delete {
+            let mut answer = None;
+            let url = self.items.get(i).map(|x| x.url.clone()).unwrap_or_default();
+            egui::Modal::new(egui::Id::unique("imgur-delete")).show(&ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.add(egui::Label::new(format!("{}\n\n{url}", t("Удалить картинку с Imgur? Ссылка перестанет открываться."))).wrap());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t("Удалить")).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button(t("Отмена")).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if let Some(yes) = answer {
+                self.confirm_delete = None;
+                if let (true, Some(it)) = (yes, self.items.get(i).cloned()) {
+                    let s = crate::settings::Settings::load();
+                    match crate::upload::imgur_delete(&s, it.imgur_delete_hash.as_deref().unwrap_or("")) {
+                        Ok(()) => {
+                            let mut all = history::load();
+                            all.retain(|x| !(x.url == it.url && x.time == it.time));
+                            history::delete_thumb(&it);
+                            history::save(&all);
+                            self.items = all;
+                            self.message = Some(t("Удалено с Imgur."));
+                        }
+                        Err(e) => self.message = Some(format!("{} {e}", t("Не удалось удалить:"))),
+                    }
+                }
+            }
+        }
+        if let Some(msg) = self.message.clone() {
+            egui::Modal::new(egui::Id::unique("history-msg")).show(&ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.add(egui::Label::new(msg).wrap());
+                ui.add_space(8.0);
+                if ui.button("OK").clicked() {
+                    self.message = None;
+                }
+            });
         }
         if self.confirm_clear {
             let mut answer = None;

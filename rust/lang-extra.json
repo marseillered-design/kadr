@@ -34,5 +34,32 @@
 "Aucun envoi pour l’instant",
 "Aún no hay subidas",
 "Ancora nessun caricamento"
+],
+"Как в системе": [
+"Как в системе",
+"Як у системі",
+"Same as the system",
+"Wie im System",
+"Comme le système",
+"Como el sistema",
+"Come il sistema"
+],
+"Пароль хранится в связке ключей системы.": [
+"Пароль хранится в связке ключей системы.",
+"Пароль зберігається у в’язці ключів системи.",
+"The password is kept in the system keychain.",
+"Das Passwort liegt im Schlüsselbund des Systems.",
+"Le mot de passe est conservé dans le trousseau du système.",
+"La contraseña se guarda en el llavero del sistema.",
+"La password è conservata nel portachiavi di sistema."
+],
+"Работает!": [
+"Работает!",
+"Працює!",
+"It works!",
+"Es funktioniert!",
+"Ça marche !",
+"¡Funciona!",
+"Funziona!"
 ]
 }

@@ -1014,7 +1014,7 @@ impl Overlay {
             font.draw(fr, &t("Свои сервисы добавляются в настройках"), last.x + 10.0 * k, last.y + last.h + 19.0 * k, px, rgba(130, 130, 136, 255));
         }
         // the tip of the button under the cursor: beside a tool, under an action
-        if let Some((btn, r)) = lay.btns.iter().find(|(b, _)| Some(*b) == hover_btn) {
+        if let Some((btn, r)) = lay.btns.iter().find(|(b, _)| Some(*b) == hover_btn && !(self.dest_menu && *b == Btn::UpMenu)) {
             let tip = match btn {
                 Btn::Tool(tl) => t(tl.tip()),
                 Btn::Color => t("Цвет"),

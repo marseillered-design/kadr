@@ -12,6 +12,7 @@ mod history;
 mod i18n;
 mod instance;
 mod overlay;
+mod secret;
 mod settings;
 mod shapes;
 mod system;
@@ -735,10 +736,10 @@ impl App {
                 let p = self.proxy.clone();
                 self.uploads += 1;
                 std::thread::spawn(move || {
-                    let result = upload::upload(&s, &dest, &data, &name).map(|d| (d.url, d.delete_url));
-                    if let Ok((url, del)) = &result {
-                        history::add(&dest, url, del.clone(), img.as_ref());
-                    }
+                    let result = upload::upload(&s, &dest, &data, &name).map(|d| {
+                        history::add(&dest, &d.url, d.delete_url.clone(), d.imgur_hash.clone(), img.as_ref());
+                        (d.url, d.delete_url)
+                    });
                     let _ = p.send_event(UserEvent::Uploaded { toast: id, dest, result });
                 });
             }

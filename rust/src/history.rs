@@ -67,12 +67,13 @@ pub fn delete_thumb(it: &Item) {
 }
 
 /// Adds a finished upload, with a small picture (160×100 at most).
-pub fn add(dest: &str, url: &str, delete_url: Option<String>, img: Option<&image::RgbaImage>) {
+pub fn add(dest: &str, url: &str, delete_url: Option<String>, imgur_hash: Option<String>, img: Option<&image::RgbaImage>) {
     let mut item = Item {
         time: Value::String(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
         destination: dest.to_string(),
         url: url.to_string(),
         delete_url,
+        imgur_delete_hash: imgur_hash,
         ..Default::default()
     };
     if let Some(img) = img {
