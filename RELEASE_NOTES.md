@@ -29,4 +29,4 @@ Kadr updates itself to new releases (Settings → Update automatically).
 
 Open source (MIT) — [make it your own](https://github.com/marseillered-design/kadr/blob/main/CUSTOMIZING.md).
 
-Full description: [README](https://github.com/marseillered-design/kadr#readme) · [по-русски](https://github.com/marseillered-design/kadr/blob/main/README.ru.md)
+Full description: [README](https://github.com/marseillered-design/kadr#readme)

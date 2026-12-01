@@ -18,7 +18,7 @@ Select an area, mark it up, and the link is on your clipboard a second later. Fr
 
 <img src="docs/demo.png" width="860" alt="Kadr: an area selected, with an arrow, a frame, numbered steps, a highlighted line and a pixelated e-mail; the tools on the right, upload / copy / save below, and the &quot;Link copied&quot; notice">
 
-[Русская версия](README.ru.md) · [Download](#download) · [How to use](#how-to-use) · [Make it your own](CUSTOMIZING.md) · [Questions and ideas](https://github.com/marseillered-design/kadr/issues)
+[Download](#download) · [How to use](#how-to-use) · [Make it your own](CUSTOMIZING.md) · [Questions and ideas](https://github.com/marseillered-design/kadr/issues)
 
 </div>
 
@@ -34,7 +34,7 @@ Select an area, mark it up, and the link is on your clipboard a second later. Fr
 - **Share it** — upload to Catbox or ImgBB (no account needed) or to your own server: the link is copied at once. Or copy, save as PNG/JPG, print.
 - **Record the screen** (Windows) — Shift+PageDown: MP4 with the computer's sound and your microphone.
 - **Small and private** — no account, no telemetry; history and settings stay on your computer. Updates itself from this page.
-- **7 languages** — English, Русский, Українська, Deutsch, Français, Español, Italiano.
+- **7 languages** — English, Russian, Ukrainian, German, French, Spanish, Italian.
 
 ## Download
 
@@ -65,7 +65,7 @@ All files are on the [latest release](https://github.com/marseillered-design/kad
 - After an upload the link is already on your clipboard, and a notice appears in the corner: click it to open the link, or use the copy button.
 - Saving (Ctrl+S) shows a notice too: click it to open the picture, or use the folder button to show it in Explorer / Finder.
 - The tray / menu-bar icon: take a screenshot, upload a picture from disk or from the clipboard, choose where to upload, upload history (with deletion from Imgur), settings.
-- Languages: Русский, Українська, English, Deutsch, Français, Español, Italiano — Settings → General → Language. Kadr starts in your system’s language.
+- Languages: English, Russian, Ukrainian, German, French, Spanish, Italian — Settings → General → Language. Kadr starts in your system’s language.
 - Screenshot format for saving and uploading: PNG, or JPG with a quality setting.
 - Upload proxy: as in the system, none, or your own address with login and password (the password is stored encrypted).
 - Success notices can be turned off; errors are always shown.
