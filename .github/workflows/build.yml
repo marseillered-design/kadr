@@ -128,13 +128,10 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
+      # a release needs only the Windows build; the macOS and Linux ones are checks, left out of tag builds so the
+      # Qt version's macOS builds don't wait for GitHub's few Mac machines
       matrix:
-        include:
-          - { os: windows-latest, name: Windows, exe: kadr.exe }
-          - { os: macos-15, name: macOS-AppleSilicon, exe: kadr }
-          - { os: macos-15-intel, name: macOS-Intel, exe: kadr }
-          # 22.04: an older glibc, so the program runs on more distributions (Linux capture is pure Rust now)
-          - { os: ubuntu-22.04, name: Linux, exe: kadr }
+        include: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '[{"os":"windows-latest","name":"Windows","exe":"kadr.exe"}]' || '[{"os":"windows-latest","name":"Windows","exe":"kadr.exe"},{"os":"macos-15","name":"macOS-AppleSilicon","exe":"kadr"},{"os":"macos-15-intel","name":"macOS-Intel","exe":"kadr"},{"os":"ubuntu-22.04","name":"Linux","exe":"kadr"}]') }}
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: rust } }
     env:
