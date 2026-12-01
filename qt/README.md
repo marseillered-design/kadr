@@ -1,6 +1,6 @@
 # Kadr for macOS and Linux (Qt)
 
-The same app as the Windows version, written with Qt (PySide6). How to install and use it: see the main [README](../README.md) ([по-русски](../README.ru.md)).
+The same app as the Windows version, written with Qt (PySide6). How to install and use it: see the main [README](../README.md).
 
 ## Notes per system
 

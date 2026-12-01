@@ -1,7 +1,5 @@
 # Make Kadr your own
 
-[По-русски](CUSTOMIZING.ru.md)
-
 Kadr is open source under the [MIT licence](LICENSE): you may change it, build your own version and share it. Here is what you can change — first without any programming, then in the code.
 
 ## Without programming

@@ -1,23 +1,53 @@
+<div align="center">
+
+<img src="icons/kadr-256.png" width="112" alt="Kadr">
+
 # Kadr
 
-[Русская версия](README.ru.md)
+**Screenshots and screen recordings for Windows, macOS and Linux — and you choose where they go.**<br>
+Select an area, mark it up, and the link is on your clipboard a second later. Free, no account, no ads.
 
-A screenshot tool for Windows, macOS and Linux in the spirit of Lightshot — but you choose where your screenshots go: Catbox, Imgur or any upload service of your own.
+[![download](https://img.shields.io/github/v/release/marseillered-design/kadr?label=download&color=0a84ff)](https://github.com/marseillered-design/kadr/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/marseillered-design/kadr/total?label=downloads&color=2ea043)](https://github.com/marseillered-design/kadr/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/marseillered-design/kadr/build.yml?branch=main&label=CI)](https://github.com/marseillered-design/kadr/actions/workflows/build.yml)
+[![Windows · macOS · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-555)](#download)
+[![7](https://img.shields.io/badge/languages-7-8957e5)](#how-to-use)
+[![MIT](https://img.shields.io/badge/license-MIT-orange)](LICENSE)
 
-**Open source** under the [MIT licence](LICENSE) — change anything you like: see [Make Kadr your own](CUSTOMIZING.md).
+<br>
+
+<img src="docs/demo.png" width="860" alt="Kadr: an area selected, with an arrow, a frame, numbered steps, a highlighted line and a pixelated e-mail; the tools on the right, upload / copy / save below, and the &quot;Link copied&quot; notice">
+
+[Download](#download) · [How to use](#how-to-use) · [Make it your own](CUSTOMIZING.md) · [Questions and ideas](https://github.com/marseillered-design/kadr/issues)
+
+</div>
+
+> [!CAUTION]
+> ### Kadr is free. Never pay for it.
+> Kadr is free and open source, and it always will be. The only official place to get it is the [Releases page](https://github.com/marseillered-design/kadr/releases/latest) of this project.
+> If someone sold Kadr to you, you were scammed: ask them for a refund, and report the seller where you bought it.
+
+## What it does
+
+- **Screenshot in one key** — Shift+PageUp (⌘⇧2 on a Mac). Click a window to take exactly that window, or drag an area.
+- **Mark it up** — pen, line, arrow, rectangle, oval, highlighter, text, numbered steps, and pixelate / blur to hide private data.
+- **Share it** — upload to Catbox or ImgBB (no account needed) or to your own server: the link is copied at once. Or copy, save as PNG/JPG, print.
+- **Record the screen** (Windows) — Shift+PageDown: MP4 with the computer's sound and your microphone.
+- **Small and private** — no account, no telemetry; history and settings stay on your computer. Updates itself from this page.
+- **7 languages** — English, Russian, Ukrainian, German, French, Spanish, Italian.
 
 ## Download
 
-Get the installer for your system from **Releases**:
-
-| System | File |
+| System | Download |
 |---|---|
-| Windows 10/11 | `Kadr-Setup-Windows.exe` (or `Kadr.exe`, no installation needed) |
-| macOS on Apple Silicon (M1–M4) | `Kadr-macOS-AppleSilicon.dmg` |
-| macOS on Intel | `Kadr-macOS-Intel.dmg` |
-| Ubuntu, Debian, Mint | `Kadr-Linux-amd64.deb` |
-| Fedora, openSUSE | `Kadr-Linux-x86_64.rpm` |
-| Any Linux, no installation | `Kadr-Linux-x86_64.AppImage` |
+| Windows 10 / 11 | [**Kadr-Setup-Windows.exe**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-Setup-Windows.exe) — installer, no administrator password<br>[Kadr.exe](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr.exe) — without installing |
+| macOS · Apple Silicon (M1–M4) | [**Kadr-macOS-AppleSilicon.dmg**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-macOS-AppleSilicon.dmg) |
+| macOS · Intel | [**Kadr-macOS-Intel.dmg**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-macOS-Intel.dmg) |
+| Ubuntu · Debian · Mint | [**Kadr-Linux-amd64.deb**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-Linux-amd64.deb) |
+| Fedora · openSUSE | [**Kadr-Linux-x86_64.rpm**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-Linux-x86_64.rpm) |
+| Any Linux | [**Kadr-Linux-x86_64.AppImage**](https://github.com/marseillered-design/kadr/releases/latest/download/Kadr-Linux-x86_64.AppImage) — runs without installing |
+
+All files are on the [latest release](https://github.com/marseillered-design/kadr/releases/latest). Kadr updates itself after that.
 
 **Windows** — run the installer; it needs no administrator password. Kadr is not signed with a paid certificate, so Windows may show “Windows protected your PC” the first time: click **More info → Run anyway**.
 
@@ -35,7 +65,7 @@ Get the installer for your system from **Releases**:
 - After an upload the link is already on your clipboard, and a notice appears in the corner: click it to open the link, or use the copy button.
 - Saving (Ctrl+S) shows a notice too: click it to open the picture, or use the folder button to show it in Explorer / Finder.
 - The tray / menu-bar icon: take a screenshot, upload a picture from disk or from the clipboard, choose where to upload, upload history (with deletion from Imgur), settings.
-- Languages: Русский, Українська, English, Deutsch, Français, Español, Italiano — Settings → General → Language. Kadr starts in your system’s language.
+- Languages: English, Russian, Ukrainian, German, French, Spanish, Italian — Settings → General → Language. Kadr starts in your system’s language.
 - Screenshot format for saving and uploading: PNG, or JPG with a quality setting.
 - Upload proxy: as in the system, none, or your own address with login and password (the password is stored encrypted).
 - Success notices can be turned off; errors are always shown.
