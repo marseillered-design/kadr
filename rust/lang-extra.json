@@ -70,5 +70,50 @@
 "Sous Wayland, les applications ne peuvent pas capter les raccourcis elles-mêmes. Ajoutez-en un dans les paramètres du système (Clavier → Raccourcis personnalisés) avec la commande :",
 "En Wayland las aplicaciones no pueden capturar atajos por sí mismas. Añade uno en los ajustes del sistema (Teclado → Atajos personalizados) con el comando:",
 "Su Wayland le app non possono intercettare da sole le scorciatoie. Aggiungine una nelle impostazioni di sistema (Tastiera → Scorciatoie personalizzate) con il comando:"
+],
+"Тема:": [
+"Тема:",
+"Тема:",
+"Theme:",
+"Design:",
+"Thème :",
+"Tema:",
+"Tema:"
+],
+"Светлая": [
+"Светлая",
+"Світла",
+"Light",
+"Hell",
+"Clair",
+"Claro",
+"Chiaro"
+],
+"Тёмная": [
+"Тёмная",
+"Темна",
+"Dark",
+"Dunkel",
+"Sombre",
+"Oscuro",
+"Scuro"
+],
+"Снимок скопирован в буфер обмена": [
+"Снимок скопирован в буфер обмена",
+"Знімок скопійовано в буфер обміну",
+"Screenshot copied to clipboard",
+"Screenshot in die Zwischenablage kopiert",
+"Capture copiée dans le presse-papiers",
+"Captura copiada al portapapeles",
+"Screenshot copiato negli appunti"
+],
+"Не удалось скопировать": [
+"Не удалось скопировать",
+"Не вдалося скопіювати",
+"Couldn’t copy",
+"Kopieren fehlgeschlagen",
+"Copie impossible",
+"No se pudo copiar",
+"Impossibile copiare"
 ]
 }

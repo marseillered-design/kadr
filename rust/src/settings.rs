@@ -146,6 +146,11 @@ impl Settings {
         self.extra.get("PassKeysToRemote").and_then(|v| v.as_bool()).unwrap_or(true)
     }
 
+    /// Kadr's own panels: "system" (follow the system's light/dark), "light" or "dark".
+    pub fn theme(&self) -> String {
+        self.extra.get("Theme").and_then(|v| v.as_str()).filter(|t| ["light", "dark"].contains(t)).unwrap_or("system").to_string()
+    }
+
     /// Ctrl+S asks for a name and folder (the system's Save dialog).
     pub fn ask_file_name(&self) -> bool {
         self.extra.get("AskFileName").and_then(|v| v.as_bool()).unwrap_or(false)

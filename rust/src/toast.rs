@@ -156,11 +156,11 @@ impl Toast {
         let k = self.k;
         let (w, h) = ((W * k) as u32, (H * k) as u32);
         let Some(mut pm) = Pixmap::new(w, h) else { return };
-        let dark = false;
-        let (bg, fg) = if dark { (rgba(43, 43, 46, 255), rgba(240, 240, 240, 255)) } else { (rgba(255, 255, 255, 255), rgba(28, 28, 30, 255)) };
-        let sub = if self.busy { rgba(110, 110, 110, 255) } else if self.error { rgba(229, 57, 53, 255) } else { rgba(25, 103, 210, 255) };
+        let pal = crate::theme::palette();
+        let (bg, fg) = (pal.notice_bg, pal.notice_fg);
+        let sub = if self.busy { pal.notice_busy } else if self.error { rgba(229, 57, 53, 255) } else { pal.notice_link };
         gfx::fill_rect(&mut pm, 0.0, 0.0, w as f32, h as f32, bg);
-        gfx::stroke_round(&mut pm, 0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, 0.0, rgba(215, 215, 220, 255), 1.0);
+        gfx::stroke_round(&mut pm, 0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0, 0.0, pal.notice_border, 1.0);
         let mut x = 12.0 * k;
         if let Some(t) = &self.thumb {
             let ty = (h as f32 - t.height() as f32) / 2.0;
@@ -190,13 +190,13 @@ impl Toast {
             let l = if n == 1 && lines.len() > 2 { font.elide(&format!("{l} …"), px, max) } else { font.elide(l, px, max) };
             font.draw(&mut pm, &l, x, 56.0 * k + n as f32 * 17.0 * k, px, sub);
         }
-        gfx::icon(&mut pm, "close", w as f32 - 17.0 * k, 17.0 * k, rgba(120, 120, 120, 255));
+        gfx::icon(&mut pm, "close", w as f32 - 17.0 * k, 17.0 * k, pal.notice_close);
         for (i, (x, y, bw, bh)) in self.button_rects().into_iter().enumerate() {
             let over = self.mouse.0 >= x && self.mouse.0 < x + bw && self.mouse.1 >= y && self.mouse.1 < y + bh;
             if over {
-                gfx::fill_round(&mut pm, x + 2.0 * k, y + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 5.0 * k, rgba(232, 236, 242, 255));
+                gfx::fill_round(&mut pm, x + 2.0 * k, y + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 5.0 * k, if crate::theme::dark() { rgba(66, 66, 72, 255) } else { rgba(232, 236, 242, 255) });
             }
-            gfx::icon(&mut pm, self.buttons[i].0, x + bw / 2.0, y + bh / 2.0, rgba(60, 60, 66, 255));
+            gfx::icon(&mut pm, self.buttons[i].0, x + bw / 2.0, y + bh / 2.0, pal.notice_fg);
         }
         if self.busy {
             gfx::fill_rect(&mut pm, 0.0, h as f32 - 3.0 * k, w as f32 / 3.0, 3.0 * k, rgba(61, 90, 254, 255));

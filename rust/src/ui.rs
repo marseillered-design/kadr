@@ -37,6 +37,7 @@ fn setup(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    apply_theme(ctx, &crate::settings::Settings::load().theme());
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
@@ -63,7 +64,7 @@ pub fn run(which: &str) {
             instance::signal("pause");
             let _ = eframe::run_native(
                 "kadr-settings",
-                options(&t("Кадр — настройки"), [940.0, 700.0]),
+                options(&t("Кадр — настройки"), [940.0, 860.0]),
                 Box::new(|cc| {
                     setup(&cc.egui_ctx);
                     Ok(Box::new(SettingsApp::new()))
@@ -72,6 +73,15 @@ pub fn run(which: &str) {
             instance::signal("reload");
         }
     }
+}
+
+/// The windows follow Kadr's theme setting (the system's by default).
+fn apply_theme(ctx: &egui::Context, theme: &str) {
+    ctx.set_theme(match theme {
+        "light" => egui::ThemePreference::Light,
+        "dark" => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    });
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {
@@ -283,6 +293,21 @@ impl SettingsApp {
                         ui.selectable_value(&mut self.lang, i, *n);
                     }
                 });
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Тема:"));
+                let names = [("system", t("Как в системе")), ("light", t("Светлая")), ("dark", t("Тёмная"))];
+                let mut cur = self.s.theme();
+                let shown = names.iter().find(|(m, _)| *m == cur).map(|(_, n)| n.clone()).unwrap_or_default();
+                egui::ComboBox::from_id_salt("theme").selected_text(shown).show_ui(ui, |ui| {
+                    for (m, n) in &names {
+                        ui.selectable_value(&mut cur, m.to_string(), n.clone());
+                    }
+                });
+                if cur != self.s.theme() {
+                    self.s.extra.insert("Theme".into(), Value::String(cur.clone()));
+                    apply_theme(ui.ctx(), &cur);
+                }
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.s.hook_print_screen, t("Снимок по сочетанию клавиш:"));
@@ -674,9 +699,9 @@ impl eframe::App for SettingsApp {
                 ui.columns(2, |cols| {
                     self.uploading(&mut cols[0]);
                     self.proxy(&mut cols[0]);
-                    self.video(&mut cols[0]);
                     self.saving(&mut cols[1]);
                     self.general(&mut cols[1]);
+                    self.video(&mut cols[1]);
                 });
             });
         });

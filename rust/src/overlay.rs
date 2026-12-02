@@ -131,6 +131,8 @@ pub struct Overlay {
     /// The text being typed: its index in `shapes`.
     editing: Option<usize>,
     size_tip_until: Option<Instant>,
+    /// The size the tip shows (the pen's, or a step's being resized).
+    size_tip_value: u32,
     last_click: Option<Instant>,
     /// The selection as a clip mask (shapes stay inside it), remade when the selection changes.
     mask: Option<(R, usize, Mask)>,
@@ -177,7 +179,7 @@ impl Overlay {
             shots, windows, wins, active: 0, sel: None, mode: Mode::Idle, down: (0.0, 0.0),
             sel_down: R { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, dragged: false, mouse: (-1000.0, -1000.0), mouse_win: 0,
             hover_win: None, down_win: None, hover_btn: None, mods: ModifiersState::empty(), dest, outcome: None,
-            pen, video, dests: Vec::new(), upload_to: None, dest_menu: false, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None,
+            pen, video, dests: Vec::new(), upload_to: None, dest_menu: false, tool: None, palette_open: false, shapes: Vec::new(), cur: None, editing: None, size_tip_until: None, size_tip_value: 0,
             last_click: None, mask: None,
         };
         for w in &ov.wins {
@@ -570,7 +572,25 @@ impl Overlay {
     }
 
     fn wheel(&mut self, up: bool) {
+        // over a numbered step that is already placed: that step gets bigger or smaller
+        let k = self.k(self.active);
+        let (mx, my) = self.mouse;
+        if self.mouse_win == self.active {
+            let hit = self.shapes.iter_mut().rev().find_map(|s| match s {
+                Shape::Step { c, size, .. } if ((c.0 - mx).powi(2) + (c.1 - my).powi(2)).sqrt() <= shapes::step_r(*size) => Some(size),
+                _ => None,
+            });
+            if let Some(size) = hit {
+                let n = ((*size / k).round() as i32 + if up { 1 } else { -1 }).clamp(1, 20);
+                *size = n as f32 * k;
+                self.size_tip_value = n as u32;
+                self.size_tip_until = Some(Instant::now() + Duration::from_millis(1200));
+                self.redraw_all();
+                return;
+            }
+        }
         let n = (self.pen.size as i32 + if up { 1 } else { -1 }).clamp(1, 20) as u32;
+        self.size_tip_value = n;
         self.pen.size = n;
         let px = n as f32 * self.k(self.active);
         if let Some(Shape::Text { size, .. }) = self.editing.and_then(|e| self.shapes.get_mut(e)) {
@@ -935,15 +955,16 @@ impl Overlay {
             gfx::fill_round(fr, hx, hy, tw, 44.0 * k, 10.0 * k, rgba(20, 20, 20, 215));
             font.draw(fr, &text, hx + 14.0 * k, hy + 27.0 * k, px, rgba(255, 255, 255, 255));
         }
+        let pal = crate::theme::palette();
         for (n, b) in lay.bars.iter().enumerate() {
             if b.w <= 0.0 {
                 continue;
             }
             let r = if n == 2 { 7.0 * k } else { 8.0 * k };
-            gfx::fill_round(fr, b.x - 1.0, b.y + 2.0, b.w + 2.0, b.h + 2.0, r + 1.0, rgba(0, 0, 0, 60));
-            gfx::fill_round(fr, b.x, b.y, b.w, b.h, r, rgba(250, 251, 252, 255));
+            gfx::fill_round(fr, b.x - 1.0, b.y + 2.0, b.w + 2.0, b.h + 2.0, r + 1.0, pal.shadow);
+            gfx::fill_round(fr, b.x, b.y, b.w, b.h, r, pal.bar);
         }
-        let ink = rgba(45, 45, 48, 255);
+        let ink = pal.ink;
         let pen_color = rgba(self.pen.color.0, self.pen.color.1, self.pen.color.2, 255);
         for (btn, r) in &lay.btns {
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -951,7 +972,7 @@ impl Overlay {
             if on {
                 gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255));
             } else if Some(*btn) == hover_btn && !matches!(btn, Btn::Swatch(_)) {
-                gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, rgba(232, 236, 242, 255));
+                gfx::fill_round(fr, r.x + 2.0 * k, r.y + 2.0 * k, r.w - 4.0 * k, r.h - 4.0 * k, 6.0 * k, pal.hover);
             }
             let ink = if on { rgba(255, 255, 255, 255) } else { ink };
             match btn {
@@ -990,7 +1011,7 @@ impl Overlay {
                 Btn::Dest(i) => {
                     let px = 13.0 * k;
                     let label = f("Загрузить в {0}", &[&self.dests[*i]]);
-                    let ink = if self.dests[*i] == self.dest { rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255) } else { rgba(40, 40, 44, 255) };
+                    let ink = if self.dests[*i] == self.dest { rgba(ACCENT.0, ACCENT.1, ACCENT.2, 255) } else { pal.ink };
                     font.draw(fr, &label, r.x + 10.0 * k, cy + px * 0.36, px, ink);
                 }
                 Btn::Close => gfx::icon(fr, "close", cx, cy, ink),
@@ -1001,7 +1022,7 @@ impl Overlay {
                 Btn::Sound | Btn::Mic => {
                     let (sys, mic) = self.video.unwrap_or((false, false));
                     let on = if *btn == Btn::Sound { sys } else { mic };
-                    let c = if on { ink } else { rgba(150, 150, 155, 255) };
+                    let c = if on { ink } else { pal.ink_off };
                     gfx::icon(fr, if *btn == Btn::Sound { "speaker" } else { "mic" }, cx, cy, c);
                     if !on {
                         gfx::line(fr, cx - 9.0, cy + 9.0, cx + 9.0, cy - 9.0, rgba(229, 57, 53, 255), 2.0);
@@ -1012,7 +1033,7 @@ impl Overlay {
         // the hint under the list of places to upload to
         if let Some((_, last)) = lay.btns.iter().filter(|(b, _)| matches!(b, Btn::Dest(_))).last() {
             let px = 12.0 * k;
-            font.draw(fr, &t("Свои сервисы добавляются в настройках"), last.x + 10.0 * k, last.y + last.h + 19.0 * k, px, rgba(130, 130, 136, 255));
+            font.draw(fr, &t("Свои сервисы добавляются в настройках"), last.x + 10.0 * k, last.y + last.h + 19.0 * k, px, pal.hint);
         }
         // the tip of the button under the cursor: beside a tool, under an action
         if let Some((btn, r)) = lay.btns.iter().find(|(b, _)| Some(*b) == hover_btn && !(self.dest_menu && *b == Btn::UpMenu)) {
@@ -1051,17 +1072,17 @@ impl Overlay {
                     }
                     ((r.x + r.w / 2.0 - tw / 2.0).clamp(4.0, w as f32 - tw - 4.0), ty)
                 };
-                gfx::fill_round(fr, tx, ty, tw, th, 5.0 * k, rgba(32, 32, 34, 235));
-                font.draw(fr, &tip, tx + 7.0 * k, ty + 16.5 * k, px, rgba(255, 255, 255, 255));
+                gfx::fill_round(fr, tx, ty, tw, th, 5.0 * k, pal.tip_bg);
+                font.draw(fr, &tip, tx + 7.0 * k, ty + 16.5 * k, px, pal.tip_fg);
             }
         }
         if tip_size && active && i == self.mouse_win {
-            let text = f("Размер {0}", &[&self.pen.size.to_string()]);
+            let text = f("Размер {0}", &[&self.size_tip_value.to_string()]);
             let px = 13.0 * k;
             let tw = font.width(&text, px) + 14.0 * k;
             let (tx, ty) = ((mx + 16.0 * k).min(w as f32 - tw - 4.0), (my + 16.0 * k).min(h as f32 - 30.0 * k));
-            gfx::fill_round(fr, tx, ty, tw, 26.0 * k, 5.0 * k, rgba(32, 32, 34, 235));
-            font.draw(fr, &text, tx + 7.0 * k, ty + 18.0 * k, px, rgba(255, 255, 255, 255));
+            gfx::fill_round(fr, tx, ty, tw, 26.0 * k, 5.0 * k, pal.tip_bg);
+            font.draw(fr, &text, tx + 7.0 * k, ty + 18.0 * k, px, pal.tip_fg);
         }
         if show_loupe && mx >= 0.0 && my >= 0.0 && mx < w as f32 && my < h as f32 {
             loupe(fr, &shot.image, mx, my, k, (shot.x as f32 + mx) as i32, (shot.y as f32 + my) as i32);

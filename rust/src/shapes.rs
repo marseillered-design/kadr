@@ -347,7 +347,10 @@ pub fn draw_tool_icon(pm: &mut Pixmap, tool: Tool, cx: f32, cy: f32, ink: Color,
             let font = gfx::ui_font();
             let px = 11.0 * k;
             let tw = font.width("1", px);
-            font.draw(pm, "1", cx - tw / 2.0, cy + px * 0.36, px, rgba(255, 255, 255, 255));
+            // the digit in the opposite of the circle: dark on a light circle (dark theme, chosen tool), else white
+            let light = ink.red() + ink.green() + ink.blue() > 1.8;
+            let digit = if light { rgba(40, 40, 44, 255) } else { rgba(255, 255, 255, 255) };
+            font.draw(pm, "1", cx - tw / 2.0, cy + px * 0.36, px, digit);
         }
         Tool::Pixelate => {
             let c = 2.0 * u / 3.0;

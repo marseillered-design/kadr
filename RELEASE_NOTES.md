@@ -1,5 +1,7 @@
 **Kadr** — screenshots and screen recordings for Windows, macOS and Linux, with drawing tools and upload to Catbox, ImgBB or your own service.
 
+**New in 2.0.4 (Windows):** dark or light to match Windows — the bars, tips and lists of the capture window, the notices, the tray menu and the settings windows; or choose Light / Dark in Settings → General → Theme. A notice says when a screenshot was copied to the clipboard. Numbered steps can be made bigger or smaller after placing them: the mouse wheel over a step. The screen recording settings moved to the right column.
+
 **New in 2.0.3 (Windows):** Kadr gives memory back after a screenshot, a recording or a notice — waiting in the tray it uses about 3–5 MB again, as the earlier Windows version did; the screenshot window itself needs 20 MB less.
 
 **New in 2.0.1:** macOS and Linux are back on the version they had in 1.4 (Python + Qt); copies that updated to 2.0.0 there switch back by themselves. Windows stays on the new Rust version.

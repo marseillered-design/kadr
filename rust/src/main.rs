@@ -18,6 +18,7 @@ mod secret;
 mod settings;
 mod shapes;
 mod system;
+mod theme;
 mod toast;
 mod ui;
 mod updater;
@@ -270,6 +271,7 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) {
+        theme::refresh(&self.s.theme());
         if !self.files.is_empty() {
             for path in std::mem::take(&mut self.files) {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -555,6 +557,7 @@ impl App {
         if self.overlay.is_some() || self.rec.is_some() {
             return;
         }
+        theme::refresh(&self.s.theme()); // the system's theme may have changed since
         let started = Instant::now();
         let shots = match capture::grab_all() {
             Ok(s) => s,
@@ -690,7 +693,17 @@ impl App {
             "copy" => {
                 if let Ok(mut cb) = arboard::Clipboard::new() {
                     let data = arboard::ImageData { width: img.width() as usize, height: img.height() as usize, bytes: img.as_raw().as_slice().into() };
-                    let _ = cb.set_image(data);
+                    match cb.set_image(data) {
+                        Ok(()) => {
+                            if self.s.show_notifications {
+                                let size = format!("{} × {}", img.width(), img.height());
+                                self.toast(el, &t("Снимок скопирован в буфер обмена"), &size, Some(&img), Click::None, false, 4);
+                            }
+                        }
+                        Err(e) => {
+                            self.toast(el, &t("Не удалось скопировать"), &e.to_string(), None, Click::None, true, 8);
+                        }
+                    }
                 }
             }
             "print" => {
@@ -811,6 +824,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.paused = false;
                     self.s = Settings::load();
                     i18n::set_language(&self.s.language);
+                    theme::refresh(&self.s.theme());
                     let menu = self.menu();
                     if let Some(tr) = self.tray.as_ref() {
                         tr.set_menu(Some(Box::new(menu)));
