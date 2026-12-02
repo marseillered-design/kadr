@@ -13,6 +13,7 @@ mod gfx;
 mod history;
 mod i18n;
 mod instance;
+mod log;
 mod overlay;
 mod secret;
 mod settings;
@@ -103,6 +104,8 @@ struct App {
     /// The settings window asked to stop the hotkey; it comes back when that window closes.
     paused: bool,
     menu_update: Option<MenuId>,
+    /// When to make sure the tray icon is really there (soon after start).
+    tray_checks: Vec<Instant>,
     menu_full: Option<MenuId>,
     menu_file: Option<MenuId>,
     menu_clip: Option<MenuId>,
@@ -134,6 +137,7 @@ struct App {
 }
 
 fn main() {
+    log::on_panic();
     let s = Settings::load();
     i18n::set_language(&s.language);
     // build checks: --upload-test file [destination] uploads one file and prints the link or the error
@@ -225,14 +229,39 @@ fn main() {
     }
     let mut app = App {
         s, proxy, tray: None, menu_shot: None, menu_settings: None, menu_history: None, window: None, menu_quit: None, hotkeys: None, hotkey_busy: false, registered: None, registered_video: None, rereg_at: None, menu_video: None, rec: None, rec_tick: Instant::now(), paused: false,
-        menu_update: None, menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, trim_at: None, next_try: Instant::now(),
+        menu_update: None, tray_checks: Vec::new(), menu_full: None, menu_file: None, menu_clip: None, menu_add_dest: None, menu_dests: Vec::new(), updating: false, uploads: 0, next_check: Instant::now() + std::time::Duration::from_secs(if std::env::var_os("KADR_UPDATE_TEST").is_some() { 3 } else { 60 }), pending: None, quit_at: None, trim_at: None, next_try: Instant::now(),
         updated: args.iter().any(|a| a == "--updated"), capture_at_start: args.iter().any(|a| a == "--capture"), files, files_mode: false, asked: None,
         overlay: None, toasts: Vec::new(), next_toast: 1, selftest,
     };
-    let _ = event_loop.run_app(&mut app);
+    let r = event_loop.run_app(&mut app);
+    log::line(&format!("exit {r:?}"));
 }
 
 impl App {
+    /// The tray icon with its menu (again, when the taskbar lost it).
+    fn build_tray(&mut self) {
+        self.tray = None;
+        let menu = self.menu();
+        let icon = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok().map(|i| i.to_rgba8())
+            .and_then(|i| tray_icon::Icon::from_rgba(i.as_raw().clone(), i.width(), i.height()).ok());
+        let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(t("Кадр")).with_menu_on_left_click(false);
+        if let Some(icon) = icon {
+            b = b.with_icon(icon);
+        }
+        match b.build() {
+            Ok(t) => self.tray = Some(t),
+            Err(e) => log::line(&format!("tray icon: {e}")),
+        }
+    }
+
+    /// Is the icon really in the tray? (Windows can tell; elsewhere it is taken as there.)
+    fn tray_shown(&self) -> bool {
+        match self.tray.as_ref() {
+            None => false,
+            Some(t) => !cfg!(windows) || t.rect().is_some(),
+        }
+    }
+
     /// The tray menu in the current language.
     fn menu(&mut self) -> Menu {
         let menu = Menu::new();
@@ -291,14 +320,12 @@ impl App {
             self.toast(el, &f("Кадр обновлён до {0}", &[updater::version()]), &t("Щёлкни, чтобы посмотреть, что нового."), None, Click::Open(page), false, 10);
         }
         // tray icon and menu
-        let menu = self.menu();
-        let icon = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok().map(|i| i.to_rgba8())
-            .and_then(|i| tray_icon::Icon::from_rgba(i.as_raw().clone(), i.width(), i.height()).ok());
-        let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(t("Кадр")).with_menu_on_left_click(false);
-        if let Some(icon) = icon {
-            b = b.with_icon(icon);
-        }
-        self.tray = b.build().ok();
+        log::line(&format!("start {} {}", updater::version(), std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
+        self.build_tray();
+        // right after signing in the taskbar may not take icons yet, and then it never tells us it is ready:
+        // look again a little later and add the icon once more if it is not there
+        let now = Instant::now();
+        self.tray_checks = [5, 15, 45, 120].iter().map(|s| now + std::time::Duration::from_secs(*s)).collect();
 
         let p = self.proxy.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
@@ -1006,6 +1033,13 @@ impl ApplicationHandler<UserEvent> for App {
             self.trim_at = None;
             trim_memory(self.toasts.is_empty());
         }
+        if self.tray_checks.first().map(|t| now >= *t).unwrap_or(false) {
+            self.tray_checks.remove(0);
+            if !self.tray_shown() {
+                log::line("tray icon missing: adding it again");
+                self.build_tray();
+            }
+        }
         if self.rereg_at.map(|t| now >= t).unwrap_or(false) {
             self.rereg_at = None;
             self.register_hotkey(el);
@@ -1029,6 +1063,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(t) = self.trim_at {
             next = next.min(t);
+        }
+        if let Some(t) = self.tray_checks.first() {
+            next = next.min(*t);
         }
         if self.pending.is_some() {
             next = next.min(self.next_try);
