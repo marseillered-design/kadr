@@ -1,5 +1,7 @@
 **Kadr** — screenshots and screen recordings for Windows, macOS and Linux, with drawing tools and upload to Catbox, ImgBB or your own service.
 
+**New in 2.0.7 (Windows):** Kadr could quit right after signing in to Windows when a Kadr was still running in another session of the computer (another user, a disconnected or remote session): the "only one copy" check now works within your own session, as the earlier Windows version did. kadr.log notes each step of starting.
+
 **New in 2.0.6 (Windows):** no red outline around the area while a video records (it was in the way when showing the screen in meetings); the tray icon gets a red dot instead, as long as the recording runs.
 
 **New in 2.0.5 (Windows):** Kadr's tray icon could be missing after Windows started (the taskbar was not ready yet when Kadr started, and never said when it was): Kadr now checks a few times after it starts and puts the icon back. A small log (kadr.log next to the settings) notes starts and problems.

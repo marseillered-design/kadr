@@ -205,6 +205,9 @@ fn main() {
         return;
     }
     let selftest = std::env::var("KADR_SELFTEST").ok();
+    // every step of starting goes to kadr.log, so a start that ends early or hangs shows where
+    let t0 = Instant::now();
+    log::line(&format!("launch {} pid {} [{}]", updater::version(), std::process::id(), args.iter().skip(1).cloned().collect::<Vec<_>>().join(" ")));
     // one copy at a time: a second launch makes the running one take a screenshot (unless it is a --tray start)
     let tray_only = args.iter().any(|a| a == "--tray");
     let wait = if args.iter().any(|a| a == "--updated") { std::time::Duration::from_secs(20) } else { std::time::Duration::ZERO };
@@ -218,7 +221,9 @@ fn main() {
             instance::Start::Alone => None,
         }
     };
+    log::line(&format!("one-copy check done ({} ms)", t0.elapsed().as_millis()));
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("event loop");
+    log::line(&format!("event loop ready ({} ms)", t0.elapsed().as_millis()));
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = event_loop.create_proxy();
     if let Some(l) = listener {
@@ -299,6 +304,7 @@ impl App {
     }
 
     fn start(&mut self, el: &ActiveEventLoop) {
+        log::line("start: theme");
         theme::refresh(&self.s.theme());
         if !self.files.is_empty() {
             for path in std::mem::take(&mut self.files) {
@@ -319,8 +325,9 @@ impl App {
             self.toast(el, &f("Кадр обновлён до {0}", &[updater::version()]), &t("Щёлкни, чтобы посмотреть, что нового."), None, Click::Open(page), false, 10);
         }
         // tray icon and menu
-        log::line(&format!("start {} {}", updater::version(), std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
+        log::line("adding the tray icon");
         self.build_tray();
+        log::line(if self.tray.is_some() { "tray icon added; Kadr is ready" } else { "no tray icon yet" });
         // right after signing in the taskbar may not take icons yet, and then it never tells us it is ready:
         // look again a little later and add the icon once more if it is not there
         let now = Instant::now();
