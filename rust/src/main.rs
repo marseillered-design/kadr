@@ -242,8 +242,7 @@ impl App {
     fn build_tray(&mut self) {
         self.tray = None;
         let menu = self.menu();
-        let icon = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok().map(|i| i.to_rgba8())
-            .and_then(|i| tray_icon::Icon::from_rgba(i.as_raw().clone(), i.width(), i.height()).ok());
+        let icon = tray_picture(self.rec.is_some());
         let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(t("Кадр")).with_menu_on_left_click(false);
         if let Some(icon) = icon {
             b = b.with_icon(icon);
@@ -672,6 +671,7 @@ impl App {
         if let Some(tr) = self.tray.as_ref() {
             tr.set_menu(Some(Box::new(menu)));
             let _ = tr.set_tooltip(Some(tip));
+            let _ = tr.set_icon(tray_picture(self.rec.is_some()));
         }
     }
 
@@ -1164,4 +1164,27 @@ fn trim_memory(no_text_on_screen: bool) {
         HeapCompact(GetProcessHeap(), 0);
         K32EmptyWorkingSet(GetCurrentProcess());
     }
+}
+
+/// The tray icon; while a video records it carries a red dot (the area has no outline then).
+fn tray_picture(recording: bool) -> Option<tray_icon::Icon> {
+    let mut img = image::load_from_memory(include_bytes!("../../icons/kadr-32.png")).ok()?.to_rgba8();
+    if recording {
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let r = w * 0.27;
+        let (cx, cy) = (w - r - 0.5, h - r - 0.5);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+            if d <= r + 1.5 {
+                // a white ring, then the red dot, smooth at the edge
+                let (c, a) = if d <= r { ([229u8, 57, 53], (r + 0.5 - d).clamp(0.0, 1.0)) } else { ([255u8, 255, 255], (r + 1.5 - d).clamp(0.0, 1.0)) };
+                let k = a;
+                for i in 0..3 {
+                    px[i] = (c[i] as f32 * k + px[i] as f32 * (1.0 - k)) as u8;
+                }
+                px[3] = ((255.0 * k) + px[3] as f32 * (1.0 - k)) as u8;
+            }
+        }
+    }
+    tray_icon::Icon::from_rgba(img.as_raw().clone(), img.width(), img.height()).ok()
 }

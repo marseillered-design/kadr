@@ -1,5 +1,7 @@
 **Kadr** — screenshots and screen recordings for Windows, macOS and Linux, with drawing tools and upload to Catbox, ImgBB or your own service.
 
+**New in 2.0.6 (Windows):** no red outline around the area while a video records (it was in the way when showing the screen in meetings); the tray icon gets a red dot instead, as long as the recording runs.
+
 **New in 2.0.5 (Windows):** Kadr's tray icon could be missing after Windows started (the taskbar was not ready yet when Kadr started, and never said when it was): Kadr now checks a few times after it starts and puts the icon back. A small log (kadr.log next to the settings) notes starts and problems.
 
 **New in 2.0.4 (Windows):** dark or light to match Windows — the bars, tips and lists of the capture window, the notices, the tray menu and the settings windows; or choose Light / Dark in Settings → General → Theme. A notice says when a screenshot was copied to the clipboard. Numbered steps can be made bigger or smaller after placing them: the mouse wheel over a step. The screen recording settings moved to the right column.

@@ -100,11 +100,16 @@ impl RecUi {
             .or_else(|| el.primary_monitor())?;
         let k = mon.scale_factor() as f32;
         let b = (BORDER * k).round().max(2.0) as i32;
+        // no outline around the area: it would be on the screen people watch while it records (meetings);
+        // the tray icon shows the recording instead
         let mut strips = Vec::new();
-        for (sx, sy, sw, sh) in [(x - b, y - b, w + 2 * b, b), (x - b, y + h, w + 2 * b, b), (x - b, y, b, h), (x + w, y, b, h)] {
-            if let Some(s) = Win::open(el, sx, sy, sw as u32, sh as u32) {
-                s.window.set_cursor_hittest(false).ok();
-                strips.push(s);
+        let show_frame = false;
+        if show_frame {
+            for (sx, sy, sw, sh) in [(x - b, y - b, w + 2 * b, b), (x - b, y + h, w + 2 * b, b), (x - b, y, b, h), (x + w, y, b, h)] {
+                if let Some(s) = Win::open(el, sx, sy, sw as u32, sh as u32) {
+                    s.window.set_cursor_hittest(false).ok();
+                    strips.push(s);
+                }
             }
         }
         // the panel under the area, right-aligned; above it, or inside its corner, when the monitor has no room
